@@ -174,7 +174,7 @@ async function main() {
       try { document.getElementById('export-measurements').click(); }
       finally { URL.createObjectURL = original; }
     })()`);
-    assert.match(await evaluate("document.getElementById('measurement-note').textContent"), /저장 확인 불가/);
+    assert.match(await evaluate("document.getElementById('measurement-export-status').textContent"), /저장 확인 불가/);
     const downloads = join(dir, 'qa-downloads');
     await mkdir(downloads, { recursive: true });
     await cmd('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloads });
@@ -186,7 +186,7 @@ async function main() {
     assert.equal(evidence.includesSecurityRecords, false);
     assert.ok(evidence.records.some(record => record.type === 'sample'));
     assert.ok(evidence.records.some(record => record.type === 'gap'), 'explicit Stop leaves a gap');
-    assert.match(await evaluate("document.getElementById('measurement-note').textContent"), /저장을 요청/);
+    assert.match(await evaluate("document.getElementById('measurement-export-status').textContent"), /저장을 요청/);
 
     const captures = process.env.CLAIRE_QA_CAPTURE_DIR || join(tmpdir(), 'claire-observatory-qa');
     await mkdir(captures, { recursive: true });

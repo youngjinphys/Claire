@@ -44,6 +44,7 @@ test('disk block counts must not be coerced from booleans',async()=>{
 test('duplicate cached timestamp must not silently evict valid history',()=>{
   const time=1_000_000;
   const history=Array.from({length:MAX_SAMPLES},(_,i)=>({time:time-(MAX_SAMPLES-1-i)*5000,cpu:30,memory:50}));
+  history.at(-1).metrics=normalizeSnapshot(response(time)).metrics;
   const next=appendSample(history,normalizeSnapshot(response(time)),time);
   assert.deepEqual(next,history);
 });

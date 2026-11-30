@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import { readFile, stat, rm, mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import {
   REPORT_SCHEMA, EVENT_LIMIT, WINDOWS_FIREWALL_QUERY, windowsEventQuery,
   readNetwork, readFirewall, readWindowsEvents, collectHostObservation, saveHostObservation,
@@ -56,7 +58,7 @@ test('Windows fixed PowerShell scripts contain only read-only APIs and bounded 2
     assert.match(args[3], /Level=@\(2,3\)/);
     return JSON.stringify({ System: { status: 'ok', warning: 4, error: 2 }, Application: { status: 'ok', warning: 0, error: 5 } });
   };
-  const report = await collectHostObservation({ platform: 'win32', run, clock: () => T, networkInterfaces: iface, dnsServers: dns });
+  const report = await collectHostObservation({ platform: 'win32', env: {}, run, clock: () => T, networkInterfaces: iface, dnsServers: dns });
   assert.equal(report.schema, REPORT_SCHEMA);
   assert.equal(report.readOnly, true);
   assert.equal(report.firewall.status, 'ok');
@@ -71,6 +73,57 @@ test('Windows fixed PowerShell scripts contain only read-only APIs and bounded 2
   assert.equal(report.windowsEvents.detection, false);
   assert.equal(Date.parse(report.windowsEvents.windowEnd) - Date.parse(report.windowsEvents.windowStart), 86_400_000);
   assert.equal(commands.length, 2);
+});
+test('Windows PowerShell uses the validated system directory with a fixed executable suffix', async () => {
+  const cases = [
+    { env: {}, expected: String.raw`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe` },
+    { env: { SystemRoot: String.raw`D:\Windows` }, expected: String.raw`D:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe` },
+    { env: { windir: String.raw`E:\Windows Folder` }, expected: String.raw`E:\Windows Folder\System32\WindowsPowerShell\v1.0\powershell.exe` },
+    { env: { SystemRoot: String.raw`D:\Windows`, windir: String.raw`E:\Windows` }, expected: String.raw`D:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe` },
+  ];
+  for (const { env, expected } of cases) {
+    const calls = [];
+    const run = async (file, args) => {
+      calls.push({ file, args });
+      if (args[3].includes('Get-NetFirewallProfile')) return JSON.stringify({ profiles: [
+        { Name: 'Domain', Enabled: 'True', DefaultInboundAction: 'Block', DefaultOutboundAction: 'Allow' },
+        { Name: 'Private', Enabled: 'True', DefaultInboundAction: 'Block', DefaultOutboundAction: 'Allow' },
+        { Name: 'Public', Enabled: 'True', DefaultInboundAction: 'Block', DefaultOutboundAction: 'Allow' },
+      ] });
+      return JSON.stringify({ System: { status: 'ok', warning: 0, error: 0 }, Application: { status: 'ok', warning: 0, error: 0 } });
+    };
+    const [firewall, events] = await Promise.all([
+      readFirewall({ platform: 'win32', env, run, clock: () => T }),
+      readWindowsEvents({ platform: 'win32', env, run, clock: () => T }),
+    ]);
+    assert.equal(firewall.status, 'ok');
+    assert.equal(events.status, 'ok');
+    assert.equal(calls.length, 2);
+    for (const call of calls) {
+      assert.equal(call.file, expected);
+      assert.deepEqual(call.args.slice(0, 3), ['-NoProfile', '-NonInteractive', '-Command']);
+    }
+  }
+});
+test('invalid Windows system directories never launch either host query', async () => {
+  const directories = [
+    '', 'Windows', String.raw`C:Windows`, String.raw`\Windows`, String.raw`\\server\share\Windows`,
+    String.raw`C:\Windows"`, String.raw`C:\Windows'`, 'C:\\Windows\n',
+    String.raw`C:\Windows\..\Elsewhere`, String.raw`C:\Windows:stream`,
+  ];
+  for (const directory of directories) {
+    let calls = 0;
+    const options = { platform: 'win32', env: { SystemRoot: directory, windir: String.raw`C:\Windows` },
+      clock: () => T, run: async () => { calls++; throw Error('query must not be launched'); } };
+    const [firewall, events] = await Promise.all([readFirewall(options), readWindowsEvents(options)]);
+    assert.equal(calls, 0);
+    assert.equal(firewall.status, 'unavailable');
+    assert.equal(firewall.reason, 'READ_FAILED');
+    assert.equal(events.status, 'unavailable');
+    assert.equal(events.reason, 'READ_FAILED');
+    assert.equal(events.system.warning, null);
+    assert.equal(events.application.error, null);
+  }
 });
 test('Windows log cap does not misrepresent >=2001 results as an exact count', async () => {
   assert.match(windowsEventQuery(T - 86_400_000, T), /EVENT_LIMIT_EXCEEDED/);
@@ -103,6 +156,21 @@ test('macOS Application Firewall is observed without sudo and Windows logs are i
   assert.equal(report.windowsEvents.status, 'not_applicable');
   assert.equal(report.windowsEvents.system, null);
 });
+test('macOS firewall block-all state is enabled and only exact supported state values are accepted', async () => {
+  for (const [value, expected] of [['0', 'disabled'], ['1', 'enabled'], ['2', 'enabled']]) {
+    const result = await readFirewall({ platform: 'darwin', clock: () => T,
+      run: async () => `Firewall state. (State = ${value})\n` });
+    assert.equal(result.status, 'ok');
+    assert.equal(result.state, expected);
+  }
+  for (const value of ['3', '-1', '10', '1.5', '2.5', '']) {
+    const result = await readFirewall({ platform: 'darwin', clock: () => T,
+      run: async () => `Firewall state. (State = ${value})\n` });
+    assert.equal(result.status, 'unavailable');
+    assert.equal(result.reason, 'FIREWALL_RESPONSE_INVALID');
+    assert.equal(result.state, undefined);
+  }
+});
 test('Linux read-only backend queries are independent; missing UFW cannot certify firewalld as all firewalls', async () => {
   const report = await collectHostObservation({ platform: 'linux', clock: () => T, networkInterfaces: iface, dnsServers: dns,
     run: async (path, args) => {
@@ -131,6 +199,83 @@ test('non-root Linux ufw stderr diagnostic is classified as PERMISSION_DENIED', 
   assert.equal(state.status, 'unavailable');
   assert.equal(state.reason, 'PERMISSION_DENIED');
   assert.equal(state.source, 'linux:firewalld+ufw');
+});
+test('Linux query subprocesses receive a stable locale without changing inherited environment', async t => {
+  const inherited = { ...process.env, LC_ALL: 'bs_BA.UTF-8', LANG: 'bs_BA.UTF-8', LANGUAGE: 'bs' };
+  const originalLocale = { LC_ALL: process.env.LC_ALL, LANG: process.env.LANG, LANGUAGE: process.env.LANGUAGE };
+  const calls = [];
+  let scenario;
+  t.mock.method(childProcess, 'execFile', (file, args, options, callback) => {
+    calls.push({ file, args, options });
+    const english = ['LC_ALL', 'LANG', 'LANGUAGE'].every(key => options.env?.[key] === 'C');
+    if (file === '/usr/bin/firewall-cmd') {
+      if (scenario.firewalld === 'missing') callback(Object.assign(Error('fixture missing'), { code: 'ENOENT' }), '', '');
+      else if (scenario.firewalld === 'stopped') callback(Object.assign(Error('fixture stopped'), { code: 252 }), 'not running\n', '');
+      else callback(null, 'running\n', '');
+    } else if (scenario.ufw === 'denied') {
+      callback(Object.assign(Error('fixture denied'), { code: 1 }), '', english
+        ? 'ERROR: You need to be root to run this script\n' : 'ERROR: Trebaš biti root da pokreneš ovu skriptu\n');
+    } else callback(null, english ? 'Status: inactive\n' : 'Status:neaktivno\n', '');
+  });
+  syncBuiltinESMExports();
+  try {
+    for (scenario of [
+      { firewalld: 'running', ufw: 'denied', expected: 'partial' },
+      { firewalld: 'missing', ufw: 'denied', expected: 'unavailable' },
+      { firewalld: 'stopped', ufw: 'inactive', expected: 'ok' },
+    ]) {
+      const result = await readFirewall({ platform: 'linux', env: inherited, clock: () => T });
+      assert.equal(result.status, scenario.expected);
+      if (scenario.ufw === 'denied') {
+        assert.equal(result.failures.find(row => row.backend === 'linux:ufw(status)').reason, 'PERMISSION_DENIED');
+        assert.equal(result.reason, scenario.expected === 'partial' ? 'OTHER_BACKEND_UNVERIFIED' : 'PERMISSION_DENIED');
+      } else assert.deepEqual(result.backends.map(row => row.state), ['not-running', 'disabled']);
+    }
+    assert.equal(calls.length, 6);
+    for (const { file, args, options } of calls) {
+      assert.ok(['/usr/bin/firewall-cmd', '/usr/sbin/ufw'].includes(file));
+      assert.deepEqual(args, file === '/usr/bin/firewall-cmd' ? ['--state'] : ['status']);
+      assert.equal(options.shell, false);
+      assert.equal(options.timeout, 8000);
+      assert.equal(options.maxBuffer, 64 * 1024);
+      assert.equal(options.env === inherited, false, 'child environment is copied');
+      for (const key of ['LC_ALL', 'LANG', 'LANGUAGE']) assert.equal(options.env[key], 'C');
+      assert.deepEqual(Object.keys(options.env).sort(), Object.keys(inherited).sort());
+      for (const key of Object.keys(inherited)) if (!['LC_ALL', 'LANG', 'LANGUAGE'].includes(key)) {
+        assert.equal(options.env[key] === inherited[key], true, 'other inherited variables are preserved');
+      }
+    }
+    assert.deepEqual([inherited.LC_ALL, inherited.LANG, inherited.LANGUAGE], ['bs_BA.UTF-8', 'bs_BA.UTF-8', 'bs']);
+    assert.deepEqual({ LC_ALL: process.env.LC_ALL, LANG: process.env.LANG, LANGUAGE: process.env.LANGUAGE }, originalLocale);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});
+test('Windows and macOS subprocesses retain their existing environment behavior', async t => {
+  const calls = [];
+  t.mock.method(childProcess, 'execFile', (file, args, options, callback) => {
+    calls.push({ file, options });
+    callback(null, file.endsWith('socketfilterfw') ? 'Firewall is enabled. (State = 2)\n'
+      : args[3].includes('Get-NetFirewallProfile') ? JSON.stringify({ profiles: [
+        { Name: 'Domain', Enabled: 'True', DefaultInboundAction: 'Block', DefaultOutboundAction: 'Allow' },
+      ] }) : JSON.stringify({ System: { status: 'ok', warning: 0, error: 0 }, Application: { status: 'ok', warning: 0, error: 0 } }), '');
+  });
+  syncBuiltinESMExports();
+  try {
+    const options = { env: { SystemRoot: String.raw`D:\Windows`, LANGUAGE: 'bs' }, clock: () => T };
+    assert.equal((await readFirewall({ ...options, platform: 'win32' })).status, 'partial');
+    assert.equal((await readWindowsEvents({ ...options, platform: 'win32' })).status, 'ok');
+    assert.equal((await readFirewall({ ...options, platform: 'darwin' })).state, 'enabled');
+    assert.equal(calls.length, 3);
+    for (const { options } of calls) {
+      assert.equal(Object.hasOwn(options, 'env'), false);
+      assert.equal(options.shell, false);
+    }
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
 });
 test('local report is saved only to a new private temporary folder, without overwriting existing files', async () => {
   const dest = await mkdtemp(join(tmpdir(), 'claire-test-parent-'));

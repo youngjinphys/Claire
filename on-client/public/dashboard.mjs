@@ -96,7 +96,7 @@ function hostViewState() {
     key,
   };
 }
-function restoreHostView(saved, restoreFocus = true) {
+function restoreHostView(saved, { restoreFocus = true, preventScroll = true } = {}) {
   let restoredFocus = false;
   for (const root of [$('integrated-host-root'), $('host-report-content')]) {
     for (const detail of root.querySelectorAll?.('details') || []) {
@@ -105,7 +105,7 @@ function restoreHostView(saved, restoreFocus = true) {
     if (restoreFocus && saved.focus) {
       const target = [...(root.querySelectorAll?.('button, a[href], input, summary') || [])]
         .find(el => saved.key(el) === saved.focus && !el.disabled);
-      if (target?.focus) { target.focus({ preventScroll: true }); restoredFocus = true; }
+      if (target?.focus) { target.focus({ preventScroll }); restoredFocus = true; }
     }
   }
   return restoredFocus;
@@ -146,9 +146,12 @@ function renderHostObservation(mode, retry = false) {
     displayedHostMode = normalizedMode;
     hostRenderFailed = false;
     hostFailureView = null;
-    const restoredFocus = restoreHostView(saved, !restoringFailure || retryHadFocus);
+    const restoredFocus = restoreHostView(saved, {
+      restoreFocus: !restoringFailure || retryHadFocus,
+      preventScroll: !restoringFailure,
+    });
     if (retryHadFocus && !restoredFocus)
-      $('integrated-host-root').querySelector?.('button:not(:disabled), a[href]')?.focus?.({ preventScroll: true });
+      $('integrated-host-root').querySelector?.('button:not(:disabled), a[href]')?.focus?.();
   } catch {
     showHostRenderFailure(saved);
   }
@@ -191,8 +194,8 @@ function showHostRenderFailure(saved = hostViewState(), moduleExhausted = false)
   detail.textContent = '보고서 표시 확인 불가 · 예시 값으로 대체하지 않습니다.';
   report.replaceChildren(detail);
   if (hadHostFocus) {
-    if (moduleExhausted) { notice.tabIndex = -1; notice.focus?.({ preventScroll: true }); }
-    else retry.focus?.({ preventScroll: true });
+    if (moduleExhausted) { notice.tabIndex = -1; notice.focus?.(); }
+    else retry.focus?.();
   }
 }
 
@@ -445,16 +448,16 @@ function downloadMeasurements() {
   try {
     const data = exportMeasurements(history);
     if (!data.records.length) {
-      set('measurement-note', '저장할 최근 10분 기록이 없습니다. 직접 새 측정을 시작하세요.');
+      set('measurement-export-status', '저장할 최근 10분 기록이 없습니다. 직접 새 측정을 시작하세요.');
       return;
     }
     url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
     anchor = document.createElement('a');
     anchor.href = url; anchor.download = 'claire-measurements-' + Date.now() + '.json';
     document.body.append(anchor); anchor.click();
-    set('measurement-note', '측정 기록 JSON 저장을 요청했습니다. 브라우저 다운로드 결과를 확인하세요. 계정·SDP 기록은 포함하지 않습니다.');
+    set('measurement-export-status', '측정 기록 JSON 저장을 요청했습니다. 브라우저 다운로드 결과를 확인하세요. 계정·SDP 기록은 포함하지 않습니다.');
   } catch {
-    set('measurement-note', '측정 기록 저장 확인 불가 · 브라우저 다운로드 권한과 저장 공간을 확인한 뒤 직접 다시 누르세요. 이 탭의 관측 기록은 유지됩니다.');
+    set('measurement-export-status', '측정 기록 저장 확인 불가 · 브라우저 다운로드 권한과 저장 공간을 확인한 뒤 직접 다시 누르세요. 이 탭의 관측 기록은 유지됩니다.');
   } finally {
     anchor?.remove();
     // A requested download is not proof that the browser wrote the file.

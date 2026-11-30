@@ -68,7 +68,7 @@ class Element {
   contains(child) { return child === this || this.children.some(el => el.contains?.(child)); }
   click() { if (!this.disabled) return this.handlers.get('click')?.({ target: this }); }
   remove() { if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(el => el !== this); }
-  focus() { this.focused = true; if (this.ownerDocument) this.ownerDocument.activeElement = this; }
+  focus(options = {}) { this.focused = true; this.focusOptions = options; if (this.ownerDocument) this.ownerDocument.activeElement = this; }
 }
 
 async function browser(t, { delayedEvents = false, throwingPanel = false, blockedDownload = false, layoutFailureFixture = false, failedModule = false, pendingModule = false, transportFailure = false } = {}) {
@@ -227,6 +227,7 @@ test('initial host render failure exposes accessible retry and returns focus to 
   const recovered = root.querySelector('button');
   assert.equal(recovered?.textContent, '보고서 선택');
   assert.equal(b.document.activeElement, recovered);
+  assert.notEqual(recovered.focusOptions?.preventScroll, true, 'a new recovery target must allow native focus scrolling');
 });
 
 test('a failed student module leaves independent controls working and permits an explicit retry', async t => {
@@ -243,6 +244,8 @@ test('a failed student module leaves independent controls working and permits an
   const retry = root.querySelector('.host-loading-actions').querySelector('button');
   retry.focus(); b.setModuleFailure(false); retry.click(); await flush();
   assert.equal(root.querySelector('button')?.textContent, '보고서 선택');
+  assert.equal(b.document.activeElement, root.querySelector('button'));
+  assert.notEqual(root.querySelector('button').focusOptions?.preventScroll, true, 'module recovery changes the focused control');
   assert.equal(b.moduleAttempts.length, 2);
   assert.notEqual(b.moduleAttempts[0], b.moduleAttempts[1], 'retry a failed evaluated module with a fresh URL');
   assert.doesNotMatch(root.textContent, /PRIVATE_MODULE_LOAD_DETAIL/);
@@ -277,6 +280,7 @@ test('a student module retry does not steal focus after the user moves elsewhere
   b.moduleWaiters[0].resolve({ hostPanel: b.hostPanel }); await flush();
   assert.equal(b.get('integrated-host-root').querySelector('button')?.textContent, '보고서 선택');
   assert.equal(b.document.activeElement, outside);
+  assert.equal(b.get('integrated-host-root').querySelector('button').focusOptions, undefined);
 });
 
 test('student module retries stop at the bounded path limit and explain recovery', async t => {
@@ -290,6 +294,9 @@ test('student module retries stop at the bounded path limit and explain recovery
   assert.deepEqual(b.moduleAttempts.slice(1), Array.from({length:7}, (_, i) => `/student/extension-retry-${i + 2}.mjs`));
   assert.match(root.querySelector('[role="status"]').textContent, /새로고침/);
   assert.equal(root.querySelector('.host-loading-actions').querySelector('button').disabled, true);
+  const notice = root.querySelector('[role="status"]');
+  assert.equal(b.document.activeElement, notice);
+  assert.notEqual(notice.focusOptions?.preventScroll, true, 'the final status is a new focus destination');
 });
 
 test('pagehide interrupts a pending student module without an automatic BFCache retry', async t => {
@@ -308,21 +315,53 @@ test('pagehide interrupts a pending student module without an automatic BFCache 
   assert.equal(root.querySelector('button')?.textContent, '보고서 선택');
 });
 
-test('a host redraw failure preserves open report details and focus after retry', async t => {
+test('a host redraw failure preserves details and permits native focus scrolling during error and recovery', async t => {
   const b = await browser(t, { layoutFailureFixture: true });
   const root = b.get('integrated-host-root'), report = b.get('host-report-content');
   const button = root.querySelector('button'), details = report.querySelector('details');
   assert.ok(button); assert.ok(details);
-  details.open = true; button.focus(); b.setPanelFailure(true);
+  details.open = true; details.querySelector('summary').focus(); b.setPanelFailure(true);
   vm.runInContext('hostState.hostRedraw()', b.context);
   const actions = root.querySelector('.host-loading-actions'), retry = actions?.querySelector('button');
   assert.ok(retry);
   assert.equal(actions.getAttribute('aria-hidden'), null);
   assert.equal(b.document.activeElement, retry);
   assert.match(root.querySelector('[role="status"]').textContent, /확인 불가/);
+  const retrySuppressedScroll = retry.focusOptions?.preventScroll === true;
   b.setPanelFailure(false); retry.click(); await flush();
   assert.equal(report.querySelector('details')?.open, true);
-  assert.equal(b.document.activeElement, root.querySelector('button'));
+  const restored = report.querySelector('summary');
+  assert.equal(b.document.activeElement, restored);
+  assert.deepEqual([retrySuppressedScroll, restored.focusOptions?.preventScroll === true], [false, false],
+    'retry and the saved summary are different current focus destinations in both directions');
+});
+
+test('ordinary host replacement and redraw preserve equivalent focus without scrolling', async t => {
+  const b = await browser(t, { layoutFailureFixture: true });
+  const report = b.get('host-report-content'), previous = report.querySelector('summary');
+  report.querySelector('details').open = true; previous.focus();
+  vm.runInContext("renderHostObservation('demo');", b.context);
+  const restored = report.querySelector('summary');
+  assert.notEqual(restored, previous);
+  assert.equal(b.document.activeElement, restored);
+  assert.equal(restored.focusOptions?.preventScroll, true);
+  assert.equal(report.querySelector('details').open, true);
+  vm.runInContext('hostState.hostRedraw();', b.context);
+  assert.equal(b.document.activeElement, restored);
+  assert.equal(restored.focusOptions?.preventScroll, true);
+});
+
+test('host failure and recovery do not steal an independent user focus destination', async t => {
+  const b = await browser(t, { layoutFailureFixture: true });
+  const outside = b.get('sample-once'); outside.focus(); b.setPanelFailure(true);
+  vm.runInContext('hostState.hostRedraw();', b.context);
+  const retry = b.get('integrated-host-root').querySelector('button');
+  assert.equal(b.document.activeElement, outside);
+  assert.equal(retry.focusOptions, undefined);
+  b.setPanelFailure(false); retry.click(); await flush();
+  assert.equal(b.document.activeElement, outside);
+  assert.equal(b.get('integrated-host-root').querySelector('button').focusOptions, undefined);
+  assert.equal(b.get('host-report-content').querySelector('summary').focusOptions, undefined);
 });
 
 test('bounded history repaint notices a same-time gap without repainting unchanged rows', async t => {
@@ -345,11 +384,52 @@ test('explicit Stop creates a missing-data boundary before a subsequent one-shot
 
 test('download failures show next steps without discarding records or throwing into the UI', async t => {
   const b = await browser(t, { blockedDownload: true });
-  vm.runInContext('history=[{time:Date.now(),cpu:null,memory:null}];', b.context);
-  assert.doesNotThrow(() => vm.runInContext('downloadMeasurements();', b.context));
-  assert.match(b.get('measurement-note').textContent, /확인 불가/);
-  assert.doesNotMatch(b.get('measurement-note').textContent, /PRIVATE_DOWNLOAD_DETAIL/);
+  vm.runInContext('history=[{time:Date.now(),cpu:null,memory:null}];renderMeasurementRecords();', b.context);
+  const count = b.get('measurement-note').textContent, button = b.get('export-measurements');
+  button.focus();
+  assert.doesNotThrow(() => button.click());
+  assert.match(b.get('measurement-export-status').textContent, /확인 불가/);
+  assert.doesNotMatch(b.get('measurement-export-status').textContent, /PRIVATE_DOWNLOAD_DETAIL/);
+  assert.equal(b.get('measurement-note').textContent, count);
+  assert.equal(b.document.activeElement, button, 'save feedback must preserve the initiating keyboard focus');
   assert.equal(vm.runInContext('history.length', b.context), 1);
+});
+
+test('measurement export feedback has a persistent live status separate from the changing count', async () => {
+  const html = await readFile(new URL('../public/dashboard.html', import.meta.url), 'utf8');
+  const status = html.match(/<p\b[^>]*\bid="measurement-export-status"[^>]*>/u)?.[0];
+  const count = html.match(/<p\b[^>]*\bid="measurement-note"[^>]*>/u)?.[0];
+  assert.ok(status, 'the live region must exist before a download outcome arrives');
+  assert.match(status, /\brole="status"/u);
+  assert.match(status, /\baria-live="polite"/u);
+  assert.doesNotMatch(status, /\bhidden(?:\s|=|>)/u);
+  assert.ok(count);
+  assert.doesNotMatch(count, /\baria-live=|\brole="(?:status|alert|log)"/u);
+});
+
+test('measurement download request feedback survives count redraws without claiming the file was saved', async t => {
+  const b = await browser(t);
+  vm.runInContext('history=[{time:Date.now(),cpu:null,memory:null}];renderMeasurementRecords();', b.context);
+  const button = b.get('export-measurements'), status = b.get('measurement-export-status');
+  button.focus(); button.click();
+  const message = status.textContent;
+  assert.match(message, /JSON 저장을 요청했습니다.*다운로드 결과를 확인/u);
+  assert.equal(b.document.activeElement, button);
+  assert.equal(b.document.body.children.length, 0, 'the temporary download anchor is removed');
+  vm.runInContext('history=appendGap(history,Date.now()+1);renderMeasurementRecords();', b.context);
+  assert.equal(b.get('measurement-export-status'), status);
+  assert.equal(status.textContent, message, 'routine record-count updates must not erase the download outcome');
+});
+
+test('expired measurement records explain missing export data in the result status', async t => {
+  const b = await browser(t);
+  vm.runInContext('history=[{time:Date.now()-600001,cpu:null,memory:null}];renderMeasurementRecords();', b.context);
+  const count = b.get('measurement-note').textContent, button = b.get('export-measurements');
+  button.focus(); button.click();
+  assert.match(b.get('measurement-export-status').textContent, /저장할 최근 10분 기록이 없습니다/u);
+  assert.equal(b.get('measurement-note').textContent, count);
+  assert.equal(b.document.activeElement, button);
+  assert.equal(b.document.body.children.length, 0);
 });
 
 test('unchanged polite status text is not rewritten on every UI tick', async t => {

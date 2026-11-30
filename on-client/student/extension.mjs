@@ -165,6 +165,7 @@ function compareEventTimeDesc(a, b) {
 // This file's contents are incorporated into student/extension.mjs; no new browser route.
 const HOST_OBSERVATION_SCHEMA = 'claire.host-observation.v1';
 const HOST_MAX_FILE_BYTES = 128 * 1024;
+const HOST_READ_TIMEOUT_MS = 10_000;
 const HOST_HISTORY_LIMIT = 10;
 const HOST_REASON_GUIDANCE = Object.freeze({
   PERMISSION_DENIED: '현재 일반 사용자 계정에서 읽을 수 없습니다. 관리자 권한으로 실행하거나 설정을 변경하지 말고, 필요한 경우 담당자에게 조회 권한을 문의하세요.',
@@ -192,8 +193,9 @@ const HOST_REASON_GUIDANCE = Object.freeze({
   INVALID_REPORT: '보고서의 스키마 또는 출처를 검증하지 못했습니다. 공식 수집기로 새 보고서를 생성한 뒤 다시 선택하세요.',
   REPORT_TOO_LARGE: '보고서 크기가 128 KiB 제한을 초과했습니다. 기록 본문을 포함한 파일은 사용하지 마세요.',
   FILE_READ_FAILED: '파일을 읽지 못했습니다. 현재 계정에서 접근 가능한 수집기 보고서를 다시 선택하세요.',
-  FILE_READ_TIMEOUT: '파일 읽기 시간이 초과됐습니다. 시스템 설정을 바꾸지 말고 파일 접근 상태를 확인한 뒤 다시 선택하세요.',
+  FILE_READ_TIMEOUT: '파일 읽기·내용 확인 제한 시간(10초)을 초과했습니다. 시스템 설정을 바꾸지 말고 파일 접근 상태를 확인한 뒤 다시 선택하세요.',
   REPORT_TIME_CONFLICT: '동일 생성 시각에 서로 다른 보고서가 확인되어 현재 값과 집계 저장·비교에서 제외했습니다. 수집기를 다시 실행하여 새 생성 시각의 보고서를 선택하세요.',
+  REPORT_IDENTITY_UNAVAILABLE: '동일 생성 시각의 파일이 같은 내용인지 확인할 수 없습니다. 현재 값·집계 저장·비교를 보류합니다. 잠시 뒤 다시 선택하거나, 수집기로 새 생성 시각의 보고서를 만드세요. 기존 기록의 지문이 없으면 새 보고서가 필요합니다.',
   NOT_SELECTED: '먼저 일반 권한으로 수집기를 실행한 다음 observation.json 파일을 선택하세요.',
 });
 const hostSafeString = (value, max = 100) => typeof value === 'string' && value.length > 0 && value.length <= max
@@ -586,14 +588,63 @@ export function buildClaireHostAggregateEvidence(report, exportedAt = new Date()
   };
 }
 
+// One monotonic deadline covers reading, validation and fingerprinting. Native
+// file/crypto work cannot be cancelled, but a stopped owner can never publish it.
+function hostReadDeadline(isCurrent) {
+  let lastNow;
+  try { lastNow = globalThis.performance.now(); } catch { lastNow = NaN; }
+  const deadline = lastNow + HOST_READ_TIMEOUT_MS;
+  let timer, failure, rejectStopped;
+  const stopped = new Promise((_, reject) => { rejectStopped = reject; });
+  stopped.catch(() => {});
+  const stop = reason => {
+    if (!failure) {
+      failure = Error(reason);
+      clearTimeout(timer);
+      rejectStopped(failure);
+    }
+    return failure;
+  };
+  const check = () => {
+    if (!isCurrent()) throw stop('FILE_READ_SUPERSEDED');
+    if (failure) throw failure;
+    let now;
+    try { now = globalThis.performance.now(); } catch { now = NaN; }
+    if (!Number.isFinite(deadline) || !Number.isFinite(now) || now < lastNow || now >= deadline)
+      throw stop('FILE_READ_TIMEOUT');
+    lastNow = now;
+    return deadline - now;
+  };
+  const arm = () => {
+    try { timer = setTimeout(arm, Math.max(1, Math.ceil(check()))); }
+    catch { stop('FILE_READ_TIMEOUT'); }
+  };
+  arm();
+  return {
+    check,
+    async wait(operation) {
+      check();
+      const value = await Promise.race([
+        stopped,
+        Promise.resolve().then(() => { check(); return operation(); }),
+      ]);
+      check();
+      return value;
+    },
+    cancel() { stop('FILE_READ_SUPERSEDED'); },
+    dispose() { clearTimeout(timer); },
+  };
+}
+
 // This digest distinguishes accidental duplicate imports; it is NOT a signature,
- // device identity, or proof of the origin of a user-supplied report.
+// device identity, or proof of the origin of a user-supplied report.
 async function hostReportFingerprint(report) {
   if (!globalThis.crypto?.subtle?.digest) return null;
   try {
     const input = new TextEncoder().encode(JSON.stringify(report));
     const digest = await globalThis.crypto.subtle.digest('SHA-256', input);
-    return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+    const bytes = new Uint8Array(digest);
+    return bytes.length === 32 ? [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('') : null;
   } catch { return null; }
 }
 
@@ -608,8 +659,14 @@ export function hostHistoryTransition(history, report, fingerprint) {
     ? report.windowsEvents.system.warning + report.windowsEvents.system.error
       + report.windowsEvents.application.warning + report.windowsEvents.application.error : null;
   const existing = history.find(row => row.time === time);
+  const hasFingerprint = typeof fingerprint === 'string' && fingerprint.length > 0;
   if (existing) {
-    if (!existing.conflict && typeof fingerprint === 'string' && existing.fingerprint === fingerprint)
+    if (existing.conflict) return { history, conflict: true, reason: 'REPORT_TIME_CONFLICT' };
+    // Missing identity evidence cannot establish either a duplicate or a conflict.
+    // Preserve the original history so a transient digest failure is recoverable.
+    if (!hasFingerprint || typeof existing.fingerprint !== 'string' || !existing.fingerprint.length)
+      return { history, conflict: false, reason: 'REPORT_IDENTITY_UNAVAILABLE' };
+    if (existing.fingerprint === fingerprint)
       return { history, conflict: false, reason: 'DUPLICATE_REPORT' };
     // Never use a value from one of two conflicting unsigned reports as a trend baseline.
     return { history: history.map(row => row.time === time
@@ -619,7 +676,7 @@ export function hostHistoryTransition(history, report, fingerprint) {
   const next = { time, platform: report.platform, networkStatus: report.network.status,
     firewallStatus: report.firewall.status, windowsEventCount: total,
     windowStart: validWindow ? events.windowStart : null, windowEnd: validWindow ? events.windowEnd : null,
-    fingerprint: typeof fingerprint === 'string' ? fingerprint : null, conflict: false };
+    fingerprint: hasFingerprint ? fingerprint : null, conflict: false };
   return { history: [...history, next].sort((a,b) => a.time - b.time).slice(-HOST_HISTORY_LIMIT),
     conflict: false, reason: null };
 }
@@ -737,7 +794,8 @@ export function hostPanel(state, mode) {
     const restoreFocus = () => {
       if (state.hostCaptureView === captureView && focusUnchanged(saved)) {
         const target = targetControl();
-        if (target?.isConnected && !target.disabled) target.focus?.({ preventScroll: true });
+        if (target?.isConnected && !target.disabled)
+          target.focus?.({ preventScroll: target === controls.get(saved.focusedKey) });
       }
       if (pendingFocus === saved) pendingFocus = null;
     };
@@ -957,6 +1015,8 @@ export function hostPanel(state, mode) {
       controls.set('comparison', check);
       consent.append(check, hostNode('span', '두 보고서가 같은 PC·실행 환경에서 수집됐음을 확인했습니다 (원본 인증은 아님).'));
       const note = hostNode('p', comparisonText(), 'muted');
+      note.setAttribute('role', 'status');
+      note.setAttribute('aria-live', 'polite');
       check.addEventListener('change', () => {
         state.compareConfirmed = check.checked === true;
         state.comparePair = check.checked === true ? currentPair : null;
@@ -1049,53 +1109,58 @@ export function hostPanel(state, mode) {
     const file = fileInput.files?.[0];
     if (!file) return;
     const id = ++state.requestId;
+    state.hostReadCancel?.();
     state.pending = true; state.error = null; state.latest = null;
     state.loadedAt = null;
     state.compareConfirmed = false;
     state.comparePair = null;
     state.hostConflict = false;
-    state.hostRedraw?.();
+    let lifetime;
     try {
+      lifetime = hostReadDeadline(() => id === state.requestId);
+      state.hostReadCancel = lifetime.cancel;
+      state.hostRedraw?.();
       if (file.size > HOST_MAX_FILE_BYTES) throw Error('REPORT_TOO_LARGE');
       let text;
-      let timeout;
       try {
-        text = await Promise.race([
-          file.text(),
-          new Promise((_, reject) => { timeout = setTimeout(() => reject(Error('FILE_READ_TIMEOUT')), 10000); }),
-        ]);
-      } catch (error) {
-        throw Error(error?.message === 'FILE_READ_TIMEOUT' ? 'FILE_READ_TIMEOUT' : 'FILE_READ_FAILED');
-      } finally { clearTimeout(timeout); }
+        text = await lifetime.wait(() => file.text());
+      } catch {
+        lifetime.check();
+        throw Error('FILE_READ_FAILED');
+      }
       if (new TextEncoder().encode(text).length > HOST_MAX_FILE_BYTES) throw Error('REPORT_TOO_LARGE');
       let parsed;
       try { parsed = JSON.parse(text); } catch { throw Error('INVALID_REPORT'); }
       const report = normalizeHostObservation(parsed);
       if (report.status !== 'ok') throw Error(report.reason);
-      const fingerprint = await hostReportFingerprint(report);
-      if (id !== state.requestId) return;
+      const fingerprint = await lifetime.wait(() => hostReportFingerprint(report));
       const result = hostHistoryTransition(state.history, report, fingerprint);
+      const restricted = result.conflict || result.reason === 'REPORT_IDENTITY_UNAVAILABLE';
+      const loadedAt = restricted ? null : new Date().toISOString();
+      lifetime.check();
       state.history = result.history;
       state.hostConflict = result.conflict;
-      // An unsigned, conflicting report cannot be promoted to the current
-      // view or exported. Keep the quarantined time in the bounded history;
-      // a new selection at that same time must not resurrect its values.
-      if (result.conflict) {
+      // A conflicting or unidentifiable repeat cannot become the current view
+      // or an export. Only proven conflicts quarantine the historical sample.
+      if (restricted) {
         state.latest = null;
         state.loadedAt = null;
-        state.error = 'REPORT_TIME_CONFLICT';
+        state.error = result.reason;
       } else {
         state.latest = report;
-        state.loadedAt = new Date().toISOString(); // File check time != OS measuredAt.
+        state.loadedAt = loadedAt; // File check time != OS measuredAt.
       }
     } catch (error) {
       if (id !== state.requestId) return;
+      try { lifetime?.check(); } catch (deadlineError) { error = deadlineError; }
       state.latest = null; // Never keep old verified-looking readings after a failed selection.
       state.loadedAt = null;
       state.hostConflict = false;
       state.error = ['REPORT_TOO_LARGE','INVALID_REPORT','FILE_READ_FAILED','FILE_READ_TIMEOUT'].includes(error?.message)
         ? error.message : 'INVALID_REPORT_FIELD';
     } finally {
+      lifetime?.dispose();
+      if (lifetime && state.hostReadCancel === lifetime.cancel) state.hostReadCancel = null;
       if (id === state.requestId) { state.pending = false; state.hostRedraw?.(); }
     }
   });
@@ -1298,20 +1363,24 @@ export function createStudentView() {
         select.id = 'student-filter-' + idSuffix;
         select.name = filterName;
         select.setAttribute('aria-label', title);
+        const choices = new Map();
         const all = document.createElement('option');
-        all.value = 'all';
+        all.value = '';
         all.textContent = '전체';
         select.append(all);
         for (const value of new Set(values)) {
           const normalized = typeof value === 'string' ? value : '';
           const option = document.createElement('option');
-          option.value = normalized;
+          // UI option keys stay separate from real IDs such as "all" or "0".
+          option.value = String(choices.size);
+          choices.set(option.value, normalized);
           option.textContent = describe(normalized);
           select.append(option);
         }
         label.append(select);
         filters.append(label);
-        return select;
+        return { select, matches: value => select.value === ''
+          || (choices.has(select.value) && choices.get(select.value) === value) };
       };
 
       const kindFilter = createFilter('기록 종류', data.map((event) => event?.kind ?? 'unknown'), kindLabel, 'kind', 'eventKind');
@@ -1377,12 +1446,14 @@ export function createStudentView() {
         openButton = null;
         openDetail = null;
         const filtered = events.filter((event) =>
-          (kindFilter.value === 'all' || (event?.kind ?? 'unknown') === kindFilter.value)
-          && (appFilter.value === 'all' || (event?.appId ?? '') === appFilter.value)
-          && (accessFilter.value === 'all' || (event?.state?.access ?? 'unknown') === accessFilter.value));
+          kindFilter.matches(event?.kind ?? 'unknown')
+          && appFilter.matches(event?.appId ?? '')
+          && accessFilter.matches(event?.state?.access ?? 'unknown'));
         count.textContent = '표시 중 ' + filtered.length + '건 / 받은 기록 ' + events.length + '건';
         if (filtered.length === 0) {
-          appendMessage(list, '필터 조건에 맞는 기록이 없습니다.', 'state state-empty');
+          const empty = document.createElement('li');
+          appendMessage(empty, '필터 조건에 맞는 기록이 없습니다.', 'state state-empty');
+          list.append(empty);
           return;
         }
         for (const event of filtered) {
@@ -1424,7 +1495,7 @@ export function createStudentView() {
         }
       };
 
-      for (const select of [kindFilter, appFilter, accessFilter]) {
+      for (const { select } of [kindFilter, appFilter, accessFilter]) {
         select.addEventListener('change', renderList);
       }
       renderList();

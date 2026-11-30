@@ -5,14 +5,13 @@ import { isIP } from 'node:net';
 import { execFile } from 'node:child_process';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, resolve, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const REPORT_SCHEMA = 'claire.host-observation.v1';
 export const EVENT_LIMIT = 2000;
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 const MAX_REPORT_BYTES = 128 * 1024;
-const WINDOWS_PS = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
 const COMMAND_TIMEOUT_MS = 8000;
 const SAFE_OUTPUT_BYTES = 64 * 1024;
 const iso = time => new Date(time).toISOString();
@@ -27,9 +26,25 @@ const errorReason = error => {
 };
 const bounded = (value, limit = 80) => typeof value === 'string' && value.length <= limit && !/[\u0000-\u001f\u007f]/u.test(value);
 
-function runReadOnlyCommand(file, args, { timeout = COMMAND_TIMEOUT_MS } = {}) {
+function windowsPowerShellPath(env) {
+  // SystemRoot identifies the running Windows installation; windir is the
+  // fallback. The fixed default also keeps Windows fixture reads portable.
+  // A present but invalid value must not redirect a query to a fallback path.
+  const directory = env.SystemRoot ?? env.windir ?? 'C:\\Windows';
+  if (!bounded(directory, 32767) || !/^[A-Za-z]:[\\/]/u.test(directory)
+    || !win32.isAbsolute(directory) || /[<>"'|?*]/u.test(directory) || directory.slice(2).includes(':')
+    || directory.split(/[\\/]/u).some(part => part === '.' || part === '..')) {
+    throw TypeError('INVALID_WINDOWS_DIRECTORY');
+  }
+  // Only a local drive path and this fixed suffix are executable. No shell,
+  // PATH search, UNC path, or user-supplied command argument is introduced.
+  return win32.join(directory, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+}
+
+function runReadOnlyCommand(file, args, { timeout = COMMAND_TIMEOUT_MS, env } = {}) {
   return new Promise((fulfill, reject) => {
-    execFile(file, args, { timeout, maxBuffer: SAFE_OUTPUT_BYTES, windowsHide: true, shell: false }, (error, stdout, stderr) => {
+    execFile(file, args, { timeout, maxBuffer: SAFE_OUTPUT_BYTES, windowsHide: true, shell: false,
+      ...(env === undefined ? {} : { env }) }, (error, stdout, stderr) => {
       if (error) { error.output = (stdout || '') + (stderr ? '\n' + stderr : ''); reject(error); }
       else fulfill(stdout);
     });
@@ -122,12 +137,12 @@ function validateProfiles(raw) {
   return profiles;
 }
 
-export async function readFirewall({ platform = process.platform, run = runReadOnlyCommand, clock = Date.now } = {}) {
+export async function readFirewall({ platform = process.platform, run = runReadOnlyCommand, clock = Date.now, env = process.env } = {}) {
   const measuredAt = iso(clock());
   if (platform === 'win32') {
     const source = 'windows:Get-NetFirewallProfile(ActiveStore)';
     try {
-      const output = await run(WINDOWS_PS, ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_FIREWALL_QUERY]);
+      const output = await run(windowsPowerShellPath(env), ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_FIREWALL_QUERY]);
       const profiles = validateProfiles(JSON.parse(output));
       const complete = profiles?.length === 3 && profiles.every(row => row.enabled !== null);
       return profiles ? { status: complete ? 'ok' : 'partial', reason: complete ? null : 'FIREWALL_PROFILE_INCOMPLETE', measuredAt, source, profiles, note: 'ActiveStore 정책 저장소의 Domain/Private/Public 구성. 현재 사용 중인 프로필과 타 제품 방화벽의 전체 적용 상태를 증명하지 않음' }
@@ -138,13 +153,16 @@ export async function readFirewall({ platform = process.platform, run = runReadO
     const source = 'macos:socketfilterfw(--getglobalstate)';
     try {
       const output = await run('/usr/libexec/ApplicationFirewall/socketfilterfw', ['--getglobalstate']);
-      const match = /\bState\s*=\s*([01])\b/iu.exec(output);
-      return match ? { status: 'ok', measuredAt, source, state: match[1] === '1' ? 'enabled' : 'disabled',
+      const match = /\(\s*State\s*=\s*([012])\s*\)\s*$/iu.exec(output);
+      return match ? { status: 'ok', measuredAt, source, state: match[1] === '0' ? 'disabled' : 'enabled',
         note: 'macOS Application Firewall 상태만 해당. pf 등의 다른 필터는 별도' }
         : failure('FIREWALL_RESPONSE_INVALID', measuredAt, source);
     } catch (error) { return failure(errorReason(error), measuredAt, source); }
   }
   if (platform === 'linux') {
+    // The fixed status/error parsers consume English output. gettext checks
+    // LANGUAGE too; stabilize only these children, never the parent/OS locale.
+    const queryOptions = { env: { ...env, LC_ALL: 'C', LANG: 'C', LANGUAGE: 'C' } };
     const candidates = [
       { source: 'linux:firewall-cmd(--state)', file: '/usr/bin/firewall-cmd', args: ['--state'] },
       { source: 'linux:ufw(status)', file: '/usr/sbin/ufw', args: ['status'] },
@@ -152,7 +170,7 @@ export async function readFirewall({ platform = process.platform, run = runReadO
     const observed = [], failures = [];
     for (const candidate of candidates) {
       let output;
-      try { output = await run(candidate.file, candidate.args); }
+      try { output = await run(candidate.file, candidate.args, queryOptions); }
       catch (error) {
         // firewalld uses a nonzero code for stopped service; still just a limited daemon observation.
         if (candidate.source.includes('firewall-cmd') && /^not running\s*$/iu.test(String(error.output ?? '').trim())) output = String(error.output);
@@ -218,13 +236,13 @@ function parseEventLog(data) {
   return { status: 'unavailable', reason: 'EVENT_RESPONSE_INVALID', warning: null, error: null };
 }
 
-export async function readWindowsEvents({ platform = process.platform, run = runReadOnlyCommand, clock = Date.now } = {}) {
+export async function readWindowsEvents({ platform = process.platform, run = runReadOnlyCommand, clock = Date.now, env = process.env } = {}) {
   const endMs = clock(), measuredAt = iso(endMs), windowStart = iso(endMs - WINDOW_MS), windowEnd = measuredAt;
   const source = platform === 'win32' ? 'windows:Get-WinEvent(System+Application)' : 'windows:NotApplicable';
   if (platform !== 'win32') return { status: 'not_applicable', reason: 'WINDOWS_ONLY', measuredAt, source,
     windowStart, windowEnd, system: null, application: null, detection: false };
   try {
-    const output = await run(WINDOWS_PS, ['-NoProfile', '-NonInteractive', '-Command', windowsEventQuery(endMs - WINDOW_MS, endMs)]);
+    const output = await run(windowsPowerShellPath(env), ['-NoProfile', '-NonInteractive', '-Command', windowsEventQuery(endMs - WINDOW_MS, endMs)]);
     const payload = JSON.parse(output);
     const system = parseEventLog(payload?.System), application = parseEventLog(payload?.Application);
     const status = system.status === 'ok' && application.status === 'ok' ? 'ok'

@@ -56,3 +56,12 @@ Windows System·Application의 최근 24시간 경고·오류 건수는 **침해
 - SDP 기록 재조회 중에도 종류 필터는 이전에 받은 기록에 즉시 적용됩니다. `조회 중`, 이전 원천 및 DEMO 표시는 유지하며, 필터 변경으로 추가 조회를 보내지 않습니다.
 
 위 동작의 선택 검사는 `node --test test/dashboard-regression.test.mjs test/dashboard-lifecycle.test.mjs test/dashboard-resilience.test.mjs test/student-host-view.test.mjs`입니다. 실제 브라우저에서 기본 화면의 상세 펼침·Tab 이동과 대시보드의 중지→재개·재조회 중 필터를 확인하는 절차는 별도입니다.
+
+### 관측 이력과 파일 처리 보완 (2026-12-01)
+
+- 같은 측정 시각도 모든 정규화된 센서 근거가 같을 때만 캐시 재확인으로 합칩니다. 근거가 다르면 두 표본을 경계로 분리해 유지하며 화면·JSON의 마지막 관측이 어긋나지 않게 합니다. 보관 기간이나 미래 시각 제한으로 내부·마지막 기록을 제외해도 구간의 단절을 남겨, 이전 자료와 재개 후 자료를 다시 잇지 않습니다. 내보내기는 확인 불가 항목의 원래 실패 사유도 보존합니다.
+- 보고서의 읽기·검증·지문 계산·결과 반영에 하나의 10초 기한을 적용합니다. 지문 계산이 끝나지 않아도 재시도할 수 있으며, 늦은 완료가 새 선택을 덮어쓰지 않습니다. 지문 확인 불가와 실제 내용 상충을 구별하고 기존 이력을 불필요하게 격리하지 않습니다.
+- 학생 기록의 실제 앱 ID `all`·`0`·ID 없음과 전체 선택을 구분합니다. 결과가 없어도 목록 구조를 유지합니다. 측정 기록 저장과 호스트 비교 결과는 키보드 초점을 옮기지 않고 별도 status 영역으로 안내합니다. 갱신 중 같은 컨트롤의 초점 복원은 스크롤을 보존하고, 사라진 항목의 대체·오류·재시도 복구처럼 다른 컨트롤로 이동할 때는 기본 초점 스크롤을 허용합니다.
+- Windows는 검증된 `SystemRoot`/`windir` 위치의 PowerShell을 사용하고, macOS 방화벽 상태 `2`도 활성으로 읽습니다. Linux의 고정 조회 자식 프로세스에는 C 로캘을 전달해 지역화된 상태·권한 오류의 해석을 안정화합니다. 모의 플랫폼 시험과 실제 OS 검증의 차이 및 복구 절차는 [호스트 관측](student/HOST_OBSERVATION.md)에 있습니다.
+
+이 보완의 선택 검사는 `node --test test/dashboard-regression.test.mjs test/dashboard-resilience.test.mjs test/student-host-view.test.mjs test/student-event-view.test.mjs test/host-collection.test.mjs`입니다. 실행 결과와 7인 연속 검토 판정은 [검토 기록](../docs/RECURSIVE_REVIEW_2026-12-01.json)을 확인합니다. 실제 브라우저·보조기기 및 Windows/macOS 현장 검증은 합성 시험 결과와 구분합니다.

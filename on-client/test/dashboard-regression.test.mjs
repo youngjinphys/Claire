@@ -93,6 +93,46 @@ test('cached replies after stop and restart remain in their original interval wi
   assert.equal(trendSummary(continued).cpuSamples, 2);
   assert.equal(exportMeasurements(continued, stamp(t + 10000)).records.filter(row => row.type === 'sample').length, 4);
 });
+test('equal timestamps with different sensor evidence stay visible as separate observations', () => {
+  const t = Date.UTC(2026, 11, 1);
+  const first = normalizeSnapshot(measured(t));
+  for (const changes of [
+    { cpu: { ...measured(t).data.metrics.cpu, value: 90 } },
+    { disk: { ...measured(t).data.metrics.disk, value: 12 } },
+  ]) {
+    const second = normalizeSnapshot(measured(t, changes));
+    let history = appendSample([], first, t);
+    history = appendSample(history, second, t + 500);
+    assert.deepEqual(history.at(-1).metrics, second.metrics);
+    assert.equal(history.at(-2).cpu, null, 'a reused clock cannot establish continuous acquisition');
+    assert.equal(trendSummary(history), null);
+    assert.equal(seriesSegments(history, 'cpu').length, 2);
+    const records = exportMeasurements(history, stamp(t + 500)).records.filter(row => row.type === 'sample');
+    assert.equal(records.length, 2);
+    assert.deepEqual(records.at(-1).metrics, second.metrics);
+    assert.deepEqual(appendSample(history, second, t + 600), history, 'only identical evidence is coalesced');
+  }
+});
+test('export preserves normalized unavailable reasons without accepting null times from the source API', () => {
+  const t = Date.UTC(2026, 11, 1), raw = measured(t);
+  raw.data.metrics.cpu.measuredAt = stamp(t - 6500);
+  raw.data.metrics.cpu.measuredFrom = stamp(t - 6900);
+  const snapshot = normalizeSnapshot(raw, { requestedAt: t, receivedAt: t + 100 });
+  assert.equal(snapshot.metrics.cpu.reason, 'MEASUREMENT_TIME_INVALID');
+  assert.equal(snapshot.metrics.cpu.measuredAt, null);
+  const history = appendSample([], snapshot, t + 100);
+  history[0].metrics.cpu.unrelated = 'do-not-export';
+  const exported = exportMeasurements(history, stamp(t + 100));
+  assert.deepEqual(exported.records[0].metrics.cpu, snapshot.metrics.cpu);
+  assert.deepEqual(exported.records[0].metrics.memory, snapshot.metrics.memory);
+  assert.doesNotMatch(JSON.stringify(exported), /do-not-export/);
+  const sourceWithNullTime = measured(t, { cpu: snapshot.metrics.cpu });
+  assert.equal(normalizeSnapshot(sourceWithNullTime).metrics.cpu.reason, 'MEASUREMENT_CONTRACT_INVALID');
+  for (const changes of [{ source: 'untrusted-source' }, { unit: 'GiB' }, { value: 7 }, { reason: 'raw failure details' }]) {
+    history[0].metrics.cpu = { ...snapshot.metrics.cpu, ...changes };
+    assert.equal(exportMeasurements(history, stamp(t + 100)).records[0].metrics.cpu.reason, 'MEASUREMENT_CONTRACT_INVALID');
+  }
+});
 test('a clock rollback may acquire different sensor evidence at an earlier retained timestamp', () => {
   const t = Date.UTC(2026, 10, 23), earlier = t - 60000;
   let history = appendSample([], normalizeSnapshot(measured(earlier)), earlier);
@@ -134,6 +174,68 @@ test('history display and export share the exact retention boundary and sample c
   const exported = exportMeasurements(history, stamp(now)).records;
   assert.equal(visible.length, 1);
   assert.deepEqual(exported.map(x => Date.parse(x.checkedAt)), visible.map(x => x.time));
+});
+test('retention keeps rollback intervals separate when their original boundary expires', () => {
+  const t = Date.UTC(2026, 11, 1), sample = (time, value) => {
+    const reply = measured(time); reply.data.metrics.cpu.value = value;
+    return normalizeSnapshot(reply);
+  };
+  let history = [];
+  for (const [time, value] of [[t - 5000, 10], [t, 20], [t - 500, 80], [t + 4500, 90]])
+    history = appendSample(history, sample(time, value), time);
+  const now = t + HISTORY_WINDOW_MS - 250, retained = trimHistory(history, now);
+  assert.deepEqual(seriesSegments(retained, 'cpu').map(segment => segment.map(point => point.value)), [[20], [90]]);
+  assert.equal(trendSummary(retained), null, 'retention must not invent a 70 percentage-point continuous change');
+  const exported = exportMeasurements(history, stamp(now)).records;
+  assert.deepEqual(exported.map(row => row.type), ['sample', 'gap', 'sample']);
+  assert.deepEqual(exported.filter(row => row.type === 'sample').map(row => row.metrics.cpu.value), [20, 90]);
+  assert.deepEqual(exported.map(row => Date.parse(row.checkedAt)), retained.map(row => row.time));
+  assert.deepEqual(trimHistory(retained, now), retained, 'repeated redraws must not add boundaries');
+});
+test('retention preserves internal and closing boundaries outside the future-time limit', () => {
+  const t = Date.UTC(2026, 11, 1), sample = (time, value) => {
+    const reply = measured(time); reply.data.metrics.cpu.value = value;
+    return normalizeSnapshot(reply);
+  };
+  let history = appendSample([], sample(t - 5000, 10), t - 5000);
+  history = appendSample(history, sample(t, 20), t);
+  const stopped = appendGap(history, t + 2000);
+  const resumed = appendSample(stopped, sample(t + 1500, 90), t + 2500);
+  const now = t + 500, retained = trimHistory(resumed, now);
+  assert.deepEqual(seriesSegments(retained, 'cpu').map(segment => segment.map(point => point.value)), [[10, 20], [90]]);
+  assert.equal(trendSummary(retained), null);
+  assert.equal(completedTrendSummary(retained).cpuDelta, 10, 'completed history keeps its actual interval');
+  assert.equal(trendSummary(trimHistory(stopped, now)), null, 'an omitted closing gap must not resurrect a current trend');
+  assert.deepEqual(exportMeasurements(stopped, stamp(now)).records.map(row => row.type), ['sample', 'sample', 'gap']);
+});
+test('retention never joins original intervals across repeated cutoff and cap combinations', () => {
+  const t = Date.UTC(2026, 11, 1);
+  for (let seed = 0; seed < 80; seed++) {
+    let time = t, interval = 0, previous = null;
+    const history = [], owners = new Map();
+    for (let i = 0; i < 150; i++) {
+      time += (i + seed) % 11 === 0 ? -500 : (i + seed) % 17 === 0 ? -605000
+        : (i + seed) % 23 === 0 ? 610000 : 5000;
+      const gap = (i + seed) % 13 === 0;
+      const point = { time, cpu: gap ? null : i % 100, memory: gap ? null : 50 };
+      if (gap || !previous || previous.cpu === null || time <= previous.time || time - previous.time > 15000) interval++;
+      if (!gap) owners.set(point, interval);
+      history.push(point); previous = point;
+    }
+    for (const offset of [-605000, -5000, 0, 5000, 599750, 610000]) {
+      const now = time + offset, retained = trimHistory(history, now);
+      assert.ok(retained.length <= MAX_SAMPLES);
+      assert.deepEqual(trimHistory(retained, now), retained);
+      let previousKept = null;
+      for (const point of retained) {
+        assert.ok(point.time > now - HISTORY_WINDOW_MS && point.time <= now + 1000);
+        if (point.cpu === null) { previousKept = null; continue; }
+        if (previousKept && point.time > previousKept.time && point.time - previousKept.time <= 15000)
+          assert.equal(owners.get(point), owners.get(previousKept), 'retention must not join distinct original intervals');
+        previousKept = point;
+      }
+    }
+  }
 });
 test('stale sensor value never enters a trend even when the envelope timestamp is fresh', () => {
   const now = Date.now();

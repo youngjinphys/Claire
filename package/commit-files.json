@@ -1,15 +1,24 @@
 {
   "schema": "claire.commit-files.v1",
   "files": [
+    "docs/CURRENT_LIMITATIONS.md",
+    "docs/README.md",
+    "docs/RECURSIVE_REVIEW_2026-12-01.json",
     "on-client/README.md",
     "on-client/public/dashboard-model.mjs",
+    "on-client/public/dashboard.html",
     "on-client/public/dashboard.mjs",
+    "on-client/student/HOST_OBSERVATION.md",
+    "on-client/student/collect-host.mjs",
     "on-client/student/extension.mjs",
-    "on-client/test/dashboard-lifecycle.test.mjs",
     "on-client/test/dashboard-regression.test.mjs",
     "on-client/test/dashboard-resilience.test.mjs",
+    "on-client/test/host-collection.test.mjs",
+    "on-client/test/observatory-regression.test.mjs",
+    "on-client/test/student-event-view.test.mjs",
     "on-client/test/student-host-view.test.mjs",
+    "on-client/tools/dashboard-browser-smoke.mjs",
     "package/commit-files.json"
   ],
-  "releaseNote": "Keep cached observations in their original intervals, preserve report disclosure and keyboard focus through full panel replacement, update independent network freshness, and filter previous SDP rows during refresh. Preserve supplied UI, servers, collector and prior submission inputs."
+  "releaseNote": "Preserve measurement evidence, failure reasons and discontinuity boundaries through retention; bound the complete host import lifetime; distinguish unavailable identity from proven conflicts; repair filters, result statuses and native focus scrolling on fallback/recovery; align browser assertions; support validated Windows directories, macOS State 2 and C locale for fixed Linux queries. Preserve supplied UI, servers and prior submissions. Record seven-reviewer recursive review and explicit validation limits."
 }

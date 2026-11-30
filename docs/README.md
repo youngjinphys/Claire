@@ -2,7 +2,7 @@
 
 **현재 안내 검토:** 2026-11-23 코드·계약 감사. 기준 소스와 검토 범위는 [DOCUMENTATION_STATUS.json](DOCUMENTATION_STATUS.json)에 기록합니다. 특정 이전 커밋을 현재 HEAD라고 고정하지 않습니다. 버전은 저장소에서 `git rev-parse HEAD`로 확인하고, 시험 결과는 해당 SHA의 CI/실측과 연결합니다. 문서 개정은 운영 DB·방화벽·공식 성취를 변경하지 않습니다. 코드 존재, 합성 시험, CI 실행, 사용자 PC 실측, 운영 연결, 공식 평가를 분리합니다.
 
-이번 재귀 검토의 원인별 수정과 라운드 판정은 [검토 기록](RECURSIVE_REVIEW_2026-11-23.json)에 남깁니다.
+관측 기능의 최신 원인별 수정·검증 범위·라운드 판정은 [2026-12-01 검토 기록](RECURSIVE_REVIEW_2026-12-01.json)에 남깁니다. [2026-11-23 검토 기록](RECURSIVE_REVIEW_2026-11-23.json)은 당시 검증 증적으로 보존합니다.
 
 ## 먼저 읽기
 
@@ -93,6 +93,6 @@ CURRICULUM·시작 틀 manifest·재현 JSON·원 함수 기준표·기존 설�
 
 ### 읽기 전용 감사 검증
 
-모든 push와 PR은 [Quality checks](../.github/workflows/quality.yml)의 기본 Linux·Windows 품질 검사를 실행합니다. push의 HEAD 커밋 메시지에 `[readonly-audit]`가 있으면 Linux·Windows·macOS의 `readonly-audit` 작업이 추가됩니다. 이 추가 작업은 단일 fast-forward 변경인지 확인하고 허용 파일 목록·부모 대비 변경 목록을 검증한 뒤, 클라이언트 구문 검사와 문서·호스트 관측 회귀시험을 실행합니다. 허용 범위를 벗어나면 해당 작업이 실패합니다.
+push와 PR은 [Quality checks](../.github/workflows/quality.yml)의 기본 Linux·Windows 품질 검사 대상으로 구성되어 있습니다. CI를 생략한 커밋은 검증 통과로 기록하지 않습니다. push의 HEAD 커밋 메시지에 `[readonly-audit]`가 있으면 Linux·Windows·macOS의 `readonly-audit` 작업이 추가됩니다. 이 추가 작업은 단일 fast-forward 변경인지 확인하고 허용 파일 목록·부모 대비 변경 목록을 검증한 뒤, 클라이언트 구문 검사와 문서·호스트 관측 회귀시험을 실행합니다. 허용 범위를 벗어나면 해당 작업이 실패합니다.
 
 추가 감사 작업 자체는 포장, 공격 모의시험, 운영 배포를 실행하지 않습니다. 기본 품질 검사의 실행 범위는 감사 태그로 축소되지 않으며, 시험용 fixture는 사용자 PC 실측을 입증하지 않습니다. 배포 식별자 확인과의 구분은 [배포 드리프트 대응 안내](DEPLOYMENT_DRIFT_RUNBOOK_2026-10-30.md)를 참고하세요.

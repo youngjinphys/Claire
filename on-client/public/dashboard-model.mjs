@@ -122,9 +122,27 @@ export function readingFreshness(stamp, now = Date.now()) {
 }
 const withinAge = (stamp, now) => readingFreshness(stamp, now) === 'recent';
 export function trimHistory(history, now = Date.now()) {
-  return (Array.isArray(history) ? history : [])
-    .filter(point => finite(point?.time) && point.time > now - HISTORY_WINDOW_MS && point.time <= now + 1000)
-    .slice(-MAX_SAMPLES);
+  if (!Array.isArray(history) || !finite(now)) return [];
+  const recent = [];
+  let omitted = false;
+  const closed = point => point?.cpu === null && point?.memory === null;
+  // Acquisition order can differ from wall-clock order. Removing an interior
+  // row must not join intervals across an expired or future-dated boundary.
+  for (const point of history) {
+    if (!finite(point?.time) || point.time <= now - HISTORY_WINDOW_MS || point.time > now + 1000) {
+      omitted = true;
+      continue;
+    }
+    if (omitted && recent.length && !closed(recent.at(-1)))
+      recent.push({ time: point.time, cpu: null, memory: null });
+    recent.push(point);
+    omitted = false;
+  }
+  // A discarded final stop/failure must not revive a completed interval.
+  // These rows mark missing continuity; they never fabricate sensor evidence.
+  if (omitted && recent.length && !closed(recent.at(-1)))
+    recent.push({ time: now, cpu: null, memory: null });
+  return recent.slice(-MAX_SAMPLES);
 }
 export function appendGap(history, now = Date.now()) {
   const recent = trimHistory(history, now);
@@ -143,20 +161,18 @@ export function appendSample(history, snapshot, now = Date.now()) {
   if (alreadySeparated && recent.at(-1) !== previous) recent = appendGap(recent, now);
   const lastSample = Array.isArray(history) ? [...history].reverse().find(point => finite(point?.time)
     && (Object.hasOwn(point, 'metrics') || finite(point.cpu) || finite(point.memory))) : null;
-  // Stop/start gaps do not turn the server's short-lived cached reply into a
-  // new acquisition. A matching clock alone is insufficient after a rollback;
-  // only identical normalized sensor evidence is a repeated sample here.
-  if (alreadySeparated && time === lastSample?.time && ['cpu', 'memory', 'disk'].every(key => {
+  // A matching clock is insufficient, with or without a preceding stop gap.
+  // Only identical normalized sensor evidence establishes a cached sample.
+  if (time === lastSample?.time && ['cpu', 'memory', 'disk'].every(key => {
     const before = lastSample.metrics?.[key], after = snapshot.metrics?.[key];
     if (!isObject(before) || !isObject(after)) return false;
     const fields = Object.keys(before);
     return fields.length === Object.keys(after).length
       && fields.every(field => Object.hasOwn(after, field) && before[field] === after[field]);
   })) return recent;
-  // Compare acquisition order before retention can remove future-dated points.
-  // Equal timestamps are a reused cached sample; a reversal is a real gap.
-  if (!alreadySeparated && finite(previousTime) && time < previousTime) recent = appendGap(recent, time);
-  else if (!alreadySeparated && time === previousTime) return recent;
+  // A repeated timestamp with different evidence, like a clock reversal, cannot
+  // establish a continuous interval. Keep both observations and their boundary.
+  if (!alreadySeparated && finite(previousTime) && time <= previousTime) recent = appendGap(recent, time);
   const percent = key => {
     const metric = snapshot.metrics?.[key];
     return metric?.status === 'ok' && withinAge(metric.measuredAt, now) ? metric.value : null;
@@ -351,6 +367,17 @@ export function exportMeasurements(history, generatedAt = new Date().toISOString
     const normalized = normalizeSnapshot({ ok: true, data: {
       schema: 'claire.local-pc.v1', scope: 'local-machine', checkedAt, metrics: point.metrics,
     } });
+    if (normalized.status === 'ok') {
+      for (const key of Object.keys(METRIC_UNITS)) {
+        const stored = point.metrics[key];
+        // Normalization can discard an untrusted timestamp while keeping the
+        // actual failure reason. This is a stored result, not a raw API reply.
+        if (stored?.status === 'unavailable' && stored.value === null && stored.measuredAt === null
+          && stored.unit === METRIC_UNITS[key] && stored.source === SOURCES[key] && validReason(stored.reason)) {
+          normalized.metrics[key] = invalid(key, stored.reason);
+        }
+      }
+    }
     return normalized.status === 'ok'
       ? { type: 'sample', checkedAt, metrics: normalized.metrics }
       : { type: 'gap', checkedAt, reason: 'MEASUREMENT_CONTRACT_INVALID' };

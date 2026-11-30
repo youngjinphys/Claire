@@ -92,7 +92,7 @@ class ElementStub {
     this.children=[]; this._text=''; this.append(...children);
   }
   contains(target) { return target === this || this.children.some(child=>child.contains(target)); }
-  focus() { if (this.isConnected && !this.disabled) globalThis.document.activeElement=this; }
+  focus(options = {}) { this.focusOptions=options; if (this.isConnected && !this.disabled) globalThis.document.activeElement=this; }
   querySelectorAll(selector) {
     return this.findAll(node => node !== this && selector.split(',').some(value => {
       const item = value.trim();
@@ -647,6 +647,7 @@ test('provided status replacement preserves host disclosures and keyboard focus 
       await Promise.resolve();
       assert.equal(network().open, true);
       assert.ok(document.activeElement === control(), 'the corresponding new host control must receive focus');
+      assert.equal(control().focusOptions?.preventScroll, true, 'equivalent controls preserve the current scroll position');
     }
   });
 });
@@ -683,6 +684,7 @@ test('host view preservation also covers dashboard-relocated details and pending
     assert.ok(details.parentElement === detailMount);
     assert.equal(firewall().open, true);
     assert.ok(document.activeElement === firewall().firstElementChild);
+    assert.equal(firewall().firstElementChild.focusOptions?.preventScroll, true);
 
     let finish;
     const file = root.find(el => el.tagName === 'INPUT' && el.type === 'file');
@@ -698,6 +700,35 @@ test('host view preservation also covers dashboard-relocated details and pending
     assert.match(replacement.textContent, /4건 \/ 24시간/);
     assert.match(replacement.textContent, /예제 DEMO/);
     assert.ok(document.activeElement === replacement.querySelector('button'));
+  });
+});
+
+test('expired comparison uses native focus scrolling for the fallback while preserving disclosures', async t => {
+  await withDocument(async () => {
+    let now = T;
+    t.mock.method(Date, 'now', () => now);
+    const first = normalizeHostObservation(await report('win32', T - 5000), T);
+    const latest = normalizeHostObservation(await report('win32', T), T);
+    let history = hostHistoryTransition([], first, 'a'.repeat(64)).history;
+    history = hostHistoryTransition(history, latest, 'b'.repeat(64)).history;
+    const state = { pending:false, latest, history, error:null, requestId:0 };
+    const root = hostPanel(state, 'demo'), mount = document.createElement('div');
+    document.body.append(root, mount);
+    mount.append(root.find(el => el.getAttribute('data-host-report-details') !== undefined));
+    const network = () => mount.querySelectorAll('details').find(el => el.firstElementChild.textContent.startsWith('네트워크 상세'));
+    const comparison = () => mount.querySelector('#student-host-compare-consent');
+    network().open = true; comparison().focus();
+    now = T + 15 * 60_000;
+    state.hostRedraw();
+    assert.equal(document.activeElement, comparison());
+    assert.equal(comparison().focusOptions?.preventScroll, true, 'the still-available comparison remains the same logical control');
+    now++;
+    state.hostRedraw();
+    const retry = root.querySelector('button');
+    assert.equal(comparison(), null);
+    assert.equal(document.activeElement, retry);
+    assert.notEqual(retry.focusOptions?.preventScroll, true, 'a different fallback target must allow the browser to bring it into view');
+    assert.equal(network().open, true);
   });
 });
 
@@ -753,5 +784,124 @@ test('Windows event envelope failure already includes specific next-step guidanc
     assert.match(root.textContent, /Windows 이벤트 집계 형식이 잘못됐습니다\. 수집기로 새 보고서를 생성하세요\./);
     assert.match(root.textContent, /1개 인터페이스/);
     assert.doesNotMatch(root.textContent, /4건 \/ 24시간/);
+  });
+});
+
+test('missing report fingerprints are unavailable identity evidence, not conflicting contents', async () => {
+  const observed = normalizeHostObservation(await report('win32', T), T);
+  const known = hostHistoryTransition([], observed, 'a'.repeat(64)).history;
+  const unknown = hostHistoryTransition([], observed, null).history;
+  for (const [history, fingerprint] of [[known, null], [unknown, null], [unknown, 'a'.repeat(64)]]) {
+    const result = hostHistoryTransition(history, observed, fingerprint);
+    assert.equal(result.reason, 'REPORT_IDENTITY_UNAVAILABLE');
+    assert.equal(result.conflict, false);
+    assert.ok(result.history === history, 'uncertain identity must preserve the original evidence');
+    assert.equal(history[0].conflict, false);
+  }
+  assert.equal(hostHistoryTransition(known, observed, 'a'.repeat(64)).reason, 'DUPLICATE_REPORT');
+  const quarantined = hostHistoryTransition(known, observed, 'b'.repeat(64)).history;
+  assert.equal(hostHistoryTransition(quarantined, observed, null).reason, 'REPORT_TIME_CONFLICT');
+  assert.equal(hostHistoryTransition(quarantined, observed, 'a'.repeat(64)).conflict, true);
+});
+
+for (const firstFingerprint of ['known', 'unavailable']) test(`report identity failure preserves ${firstFingerprint} history and explains recovery`, async t => {
+  await withDocument(async () => {
+    const state = { pending:false, latest:null, history:[], error:null, requestId:0 };
+    const root = hostPanel(state, 'disconnected'), input = root.find(el => el.tagName === 'INPUT' && el.type === 'file');
+    let available = firstFingerprint === 'known';
+    t.mock.method(globalThis.crypto.subtle, 'digest', async () => {
+      if (!available) throw Error('digest unavailable');
+      return new Uint8Array(32).fill(1).buffer;
+    });
+    const time = Date.now(), original = JSON.stringify(await report('win32', time));
+    const select = async value => { input.files = [{ size:Buffer.byteLength(value), text:async()=>value }]; await input.dispatch('change'); };
+    await select(original);
+    assert.equal(state.latest.status, 'ok', 'a first valid report does not require a fingerprint');
+    const originalHistory = state.history;
+    available = false; await select(original);
+    assert.equal(state.error, 'REPORT_IDENTITY_UNAVAILABLE');
+    assert.equal(state.latest, null);
+    assert.ok(state.history === originalHistory);
+    assert.equal(state.hostConflict, false);
+    assert.equal(root.querySelectorAll('button').find(el=>el.textContent.includes('집계 JSON 저장')).disabled, true);
+    assert.match(root.textContent, /같은 내용인지 확인할 수 없습니다/);
+    assert.match(root.textContent, /새 생성 시각/);
+    available = true; await select(original);
+    assert.equal(state.error, firstFingerprint === 'known' ? null : 'REPORT_IDENTITY_UNAVAILABLE');
+    if (firstFingerprint === 'unavailable') await select(JSON.stringify(await report('win32', time + 1000)));
+    assert.equal(state.error, null);
+    assert.equal(state.latest.status, 'ok');
+    assert.equal(state.history.some(row=>row.conflict), false);
+  });
+});
+
+test('host read deadline covers a stalled digest, restores retry, and rejects its late completion', async t => {
+  await withDocument(async () => {
+    let now = 0, serial = 0, finishDigest;
+    const timers = new Map();
+    t.mock.method(performance, 'now', () => now);
+    t.mock.method(globalThis, 'setTimeout', (fn, delay) => { const id = ++serial; timers.set(id, { fn, delay }); return id; });
+    t.mock.method(globalThis, 'clearTimeout', id => timers.delete(id));
+    let digestCalls = 0;
+    t.mock.method(globalThis.crypto.subtle, 'digest', () => ++digestCalls === 1
+      ? new Promise(resolve => { finishDigest = resolve; }) : Promise.resolve(new Uint8Array(32).fill(2).buffer));
+    const state = { pending:false, latest:null, history:[], error:null, requestId:0 };
+    const root = hostPanel(state, 'disconnected'), input = root.find(el => el.tagName === 'INPUT' && el.type === 'file');
+    const time = Date.now(), value = JSON.stringify(await report('win32', time));
+    input.files = [{ size:Buffer.byteLength(value), text:async()=>value }];
+    const first = input.dispatch('change');
+    let second;
+    try {
+      await new Promise(resolve=>setImmediate(resolve));
+      assert.equal(state.pending, true);
+      assert.equal(timers.size, 1, 'verification must keep the original read deadline active');
+      now = 10_000;
+      const [id, timer] = [...timers][0]; timers.delete(id); timer.fn();
+      await first;
+      assert.equal(state.error, 'FILE_READ_TIMEOUT');
+      assert.equal(state.pending, false);
+      assert.equal(state.history.length, 0);
+      assert.equal(root.querySelector('button').getAttribute('aria-disabled'), 'false');
+      let finishFile;
+      input.files = [{ size:10_000, text:()=>new Promise(resolve=>{finishFile=resolve;}) }];
+      second = input.dispatch('change');
+      await new Promise(resolve=>setImmediate(resolve));
+      finishDigest(new Uint8Array(32).fill(1).buffer);
+      await new Promise(resolve=>setImmediate(resolve));
+      assert.equal(state.pending, true, 'old verification cannot finish the new read');
+      assert.equal(state.latest, null);
+      assert.equal(state.history.length, 0);
+      finishFile(JSON.stringify(await report('win32', time + 1000))); await second;
+      assert.equal(state.error, null);
+      assert.equal(state.latest.producedAt, new Date(time + 1000).toISOString());
+      assert.equal(state.history.length, 1);
+      assert.equal(timers.size, 0);
+    } finally {
+      finishDigest?.(new Uint8Array(32).buffer);
+      await first.catch(()=>{});
+      if (second && state.pending) for (const timer of [...timers.values()]) { now += 10_000; timer.fn(); }
+      await second?.catch(()=>{});
+    }
+  });
+});
+
+test('host read and fingerprint share one monotonic budget even before the timer callback runs', async t => {
+  await withDocument(async () => {
+    let now = 0, serial = 0;
+    const timers = new Map();
+    t.mock.method(performance, 'now', () => now);
+    t.mock.method(globalThis, 'setTimeout', (fn, delay) => { const id = ++serial; timers.set(id, { fn, delay }); return id; });
+    t.mock.method(globalThis, 'clearTimeout', id => timers.delete(id));
+    t.mock.method(globalThis.crypto.subtle, 'digest', async () => { now = 10_001; return new Uint8Array(32).buffer; });
+    const state = { pending:false, latest:null, history:[], error:null, requestId:0 };
+    const root = hostPanel(state, 'disconnected'), input = root.find(el => el.tagName === 'INPUT' && el.type === 'file');
+    const value = JSON.stringify(await report('win32', Date.now()));
+    input.files = [{ size:Buffer.byteLength(value), text:async()=>{ now = 8000; return value; } }];
+    await input.dispatch('change');
+    assert.equal(state.error, 'FILE_READ_TIMEOUT');
+    assert.equal(state.pending, false);
+    assert.equal(state.latest, null);
+    assert.equal(state.history.length, 0);
+    assert.equal(timers.size, 0);
   });
 });
