@@ -77,6 +77,7 @@ let hostRenderFailed = false;
 let hostFailureView = null;
 let hostPanel = null;
 const MAX_HOST_MODULE_ATTEMPTS = 8;
+const HOST_MODULE_TIMEOUT_MS = 12000;
 let hostModuleAttempt = 0, hostModuleGeneration = 0, hostModuleLoading = false, hostModuleTimer = null;
 // Keep an inert copy of the initial loading layout for a compact, stable
 // error state. It contains no report data or interactive controls.
@@ -95,6 +96,12 @@ function hostViewState() {
     focus: controls.includes(active) ? key(active) : null,
     key,
   };
+}
+// Capture only the current attempt's actual focus ownership. The older
+// hostFailureView is for restoring logical controls and disclosures after retry.
+function hostFocusOwner() {
+  const active = document.activeElement;
+  return [$('integrated-host-root'), $('host-report-content')].some(root => root.contains?.(active)) ? active : null;
 }
 function restoreHostView(saved, { restoreFocus = true, preventScroll = true } = {}) {
   let restoredFocus = false;
@@ -128,6 +135,7 @@ function renderHostObservation(mode, retry = false) {
   const retryHadFocus = retry && retryControl === document.activeElement;
   const restoringFailure = Boolean(hostFailureView);
   const saved = hostFailureView || hostViewState();
+  const focusOwner = hostFocusOwner();
   try {
     const panel = hostPanel(hostState, normalizedMode);
     const details = panel?.querySelector?.('[data-host-report-details]');
@@ -139,8 +147,9 @@ function renderHostObservation(mode, retry = false) {
     if (typeof redraw === 'function') {
       hostState.hostRedraw = () => {
         const previous = hostViewState();
+        const focusOwner = hostFocusOwner();
         try { redraw(); showReportPlaceholder(details); restoreHostView(previous); }
-        catch { showHostRenderFailure(previous); }
+        catch { showHostRenderFailure(previous, false, focusOwner); }
       };
     }
     displayedHostMode = normalizedMode;
@@ -153,16 +162,18 @@ function renderHostObservation(mode, retry = false) {
     if (retryHadFocus && !restoredFocus)
       $('integrated-host-root').querySelector?.('button:not(:disabled), a[href]')?.focus?.();
   } catch {
-    showHostRenderFailure(saved);
+    showHostRenderFailure(saved, false, focusOwner);
   }
 }
-function showHostRenderFailure(saved = hostViewState(), moduleExhausted = false) {
+function showHostRenderFailure(saved = hostViewState(), moduleExhausted = false, focusOwner = hostFocusOwner()) {
   hostRenderFailed = true;
   hostState.hostRedraw = null;
   hostFailureView ||= saved;
   const root = $('integrated-host-root');
   const report = $('host-report-content');
-  const hadHostFocus = root.contains?.(document.activeElement) || report.contains?.(document.activeElement);
+  const active = document.activeElement;
+  const removedOwnedFocus = focusOwner && !focusOwner.isConnected && (active === document.body || active == null);
+  const hadHostFocus = root.contains?.(active) || report.contains?.(active) || removedOwnedFocus;
   const notice = document.createElement('p');
   notice.setAttribute('role', 'status');
   notice.textContent = moduleExhausted
@@ -222,10 +233,11 @@ function loadHostModule() {
     clearTimeout(hostModuleTimer); hostModuleTimer = null; hostModuleLoading = false;
     showHostRenderFailure(undefined, attempt >= MAX_HOST_MODULE_ATTEMPTS);
   };
-  hostModuleTimer = setTimeout(fail, 12000);
+  const deadline = performance.now() + HOST_MODULE_TIMEOUT_MS;
+  hostModuleTimer = setTimeout(fail, HOST_MODULE_TIMEOUT_MS);
   import(hostModuleUrl).then(module => {
     if (generation !== hostModuleGeneration || !hostModuleLoading) return;
-    if (typeof module?.hostPanel !== 'function') { fail(); return; }
+    if (performance.now() >= deadline || typeof module?.hostPanel !== 'function') { fail(); return; }
     clearTimeout(hostModuleTimer); hostModuleTimer = null; hostModuleLoading = false;
     hostPanel = module.hostPanel;
     renderHostObservation(latestSecurity?.mode, true);

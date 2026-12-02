@@ -306,7 +306,7 @@ function hostParseNetwork(data, platform, produced) {
     gateway: { status: 'unavailable', reason: 'GATEWAY_NOT_COLLECTED' } };
 }
 
-function hostParseFirewall(data, platform, produced) {
+function hostParseFirewall(data, platform, produced, { canonical = false } = {}) {
   if (!data || !hostIso(data.measuredAt) || Math.abs(Date.parse(data.measuredAt) - produced) > 30000) return hostUnavailable();
   const source = platform === 'win32' ? 'windows:Get-NetFirewallProfile(ActiveStore)'
     : platform === 'darwin' ? 'macos:socketfilterfw(--getglobalstate)'
@@ -316,7 +316,8 @@ function hostParseFirewall(data, platform, produced) {
   const failureReasons = ['PERMISSION_DENIED', 'COMMAND_NOT_FOUND', 'QUERY_TIMEOUT', 'RESULT_TOO_LARGE', 'READ_FAILED', 'FIREWALL_RESPONSE_INVALID'];
   const readFailures = (observed = []) => {
     // Older v1 reports did not contain per-tool failures. Do not invent a cause.
-    if (data.failures === undefined) return [];
+    // Their canonical projection uses an empty list for missing failure detail.
+    if (data.failures === undefined || canonical && Array.isArray(data.failures) && data.failures.length === 0) return [];
     if (!Array.isArray(data.failures) || data.failures.length !== linuxTools.length - observed.length) return null;
     const seen = new Set(observed);
     const result = [];
@@ -383,14 +384,24 @@ function hostParseEventLog(row) {
     return { status: row.status, warning: null, error: null, reason: hostReason(row.reason) };
   return { status: 'unavailable', warning: null, error: null, reason: 'INVALID_REPORT_FIELD' };
 }
-function hostParseEvents(data, platform, produced) {
-  if (!data || data.detection !== false || !hostIso(data.measuredAt) || Math.abs(Date.parse(data.measuredAt) - produced) > 30000) return hostUnavailable();
+function hostParseEvents(data, platform, produced, { canonical = false } = {}) {
+  if (!data || !hostIso(data.measuredAt) || Math.abs(Date.parse(data.measuredAt) - produced) > 30000) return hostUnavailable();
+  // Normalization omits detection only for N/A or metadata-only failures.
+  // Windows counts always require the explicit non-detection contract.
+  const metadataOnlyFailure = canonical && data.status === 'unavailable'
+    && ['windowStart', 'windowEnd', 'system', 'application'].every(key => !Object.hasOwn(data, key));
+  const omittedDetection = canonical && (platform !== 'win32' || metadataOnlyFailure) && !Object.hasOwn(data, 'detection');
+  if (data.detection !== false && !omittedDetection) return hostUnavailable();
   if (platform !== 'win32') return data.status === 'not_applicable' && data.reason === 'WINDOWS_ONLY'
     && data.source === 'windows:NotApplicable'
     ? { status: 'not_applicable', reason: 'WINDOWS_ONLY', measuredAt: data.measuredAt, source: data.source } : hostUnavailable();
-  if (data.source !== 'windows:Get-WinEvent(System+Application)' || !hostIso(data.windowStart)
+  if (data.source !== 'windows:Get-WinEvent(System+Application)'
+    || !(data.windowHours === 24 || canonical && !Object.hasOwn(data, 'windowHours'))
+    || !(data.limitPerLog === 2000 || canonical && !Object.hasOwn(data, 'limitPerLog'))) return hostUnavailable();
+  if (metadataOnlyFailure) return hostUnavailable(hostReason(data.reason), data.source, data.measuredAt);
+  if (!hostIso(data.windowStart)
     || !hostIso(data.windowEnd) || Date.parse(data.windowEnd) - Date.parse(data.windowStart) !== 86400000
-    || data.measuredAt !== data.windowEnd || data.windowHours !== 24 || data.limitPerLog !== 2000) return hostUnavailable();
+    || data.measuredAt !== data.windowEnd) return hostUnavailable();
   const system = hostParseEventLog(data.system), application = hostParseEventLog(data.application);
   const status = system.status === 'ok' && application.status === 'ok' ? 'ok'
     : system.status === 'unavailable' && application.status === 'unavailable' ? 'unavailable' : 'partial';
@@ -408,7 +419,8 @@ function hostParseEvents(data, platform, produced) {
     return hostUnavailable('EVENT_RESPONSE_INVALID', data.source, data.measuredAt);
   }
   return { status, source: data.source, measuredAt: data.measuredAt, windowStart: data.windowStart,
-    windowEnd: data.windowEnd, system, application, detection: false };
+    windowEnd: data.windowEnd, system, application, detection: false,
+    ...(canonical && status !== 'ok' && data.reason != null ? { reason: hostReason(data.reason) } : {}) };
 }
 
 /** Returns only validated projections, never raw arbitrary JSON content. */
@@ -427,6 +439,12 @@ export function normalizeHostObservation(raw, now = Date.now()) {
 
 const HOST_REPORT_MAX_AGE_MS = 15 * 60_000;
 const HOST_FUTURE_TOLERANCE_MS = 5_000;
+const hostSourceFreshness = (measuredAt, now) => {
+  if (!hostIso(measuredAt) || !Number.isFinite(now)) return 'unverifiable';
+  const age = now - Date.parse(measuredAt);
+  return age < -HOST_FUTURE_TOLERANCE_MS ? 'clock_skew'
+    : age > HOST_REPORT_MAX_AGE_MS ? 'stale' : 'recent';
+};
 const hostReportSource = row => {
   const state = row?.status === 'ok' ? 'observed'
     : row?.status === 'partial' ? 'partial'
@@ -453,12 +471,7 @@ export function hostReportQuality(report, now = Date.now()) {
   const sourceAge = source => {
     const row = hostReportSource(source);
     if (row.state === 'not_applicable') return { ...row, freshness: 'not_applicable' };
-    const measured = row.measuredAt ? Date.parse(row.measuredAt) : NaN;
-    const sourceAgeMs = now - measured;
-    const sourceFreshness = !Number.isFinite(sourceAgeMs) ? 'unverifiable'
-      : sourceAgeMs < -HOST_FUTURE_TOLERANCE_MS ? 'clock_skew'
-        : sourceAgeMs > HOST_REPORT_MAX_AGE_MS ? 'stale' : 'recent';
-    return { ...row, freshness: sourceFreshness };
+    return { ...row, freshness: hostSourceFreshness(row.measuredAt, now) };
   };
   const feeds = { network: sourceAge(report.network),
     firewall: sourceAge(report.firewall), windowsEvents: sourceAge(report.windowsEvents) };
@@ -495,9 +508,14 @@ export function buildClaireHostAggregateEvidence(report, exportedAt = new Date()
   if (report?.status !== 'ok' || !['win32', 'darwin', 'linux'].includes(report.platform)
     || report.scope !== 'local-node-runtime' || report.evidence !== 'user-generated-local-file-not-authenticated'
     || !hostIso(report.producedAt) || !hostIso(exportedAt)) throw TypeError('HOST_EVIDENCE_INPUT_INVALID');
-  const quality = hostReportQuality(report, Date.parse(exportedAt));
   // The helper is exported for independent tests: do not trust a caller that
   // bypasses normalizeHostObservation with arbitrary "source"/"reason" text.
+  // Project each canonical source once so quality, counts and windows agree.
+  const produced = Date.parse(report.producedAt), now = Date.parse(exportedAt);
+  const network = hostParseNetwork(report.network, report.platform, produced);
+  const firewall = hostParseFirewall(report.firewall, report.platform, produced, { canonical: true });
+  const events = hostParseEvents(report.windowsEvents, report.platform, produced, { canonical: true });
+  const quality = hostReportQuality({ ...report, network, firewall, windowsEvents: events }, now);
   const expected = {
     network: 'node:os.networkInterfaces+node:dns.getServers',
     firewall: report.platform === 'win32' ? 'windows:Get-NetFirewallProfile(ActiveStore)'
@@ -527,20 +545,15 @@ export function buildClaireHostAggregateEvidence(report, exportedAt = new Date()
         : reason && Object.hasOwn(HOST_REASON_GUIDANCE, reason) ? reason
           : source.reason || 'SOURCE_NOT_OBSERVED' };
   };
-  const network = report.network, firewall = report.firewall, events = report.windowsEvents;
   const networkObservation = (key, unit) => {
     if (!network?.parts) return observation(Array.isArray(network?.[key]) ? network[key].length : null, unit, 'network');
     if (network.source !== expected.network) return observation(null, unit, 'network');
-    // Revalidate the projected part instead of treating a failed empty array as zero.
-    const checked = hostParseNetwork(network, report.platform, Date.parse(report.producedAt));
-    const part = checked.parts?.[key];
+    const part = network.parts[key];
     const expectedPart = key === 'interfaces' ? 'node:os.networkInterfaces' : 'node:dns.getServers';
-    const age = part?.measuredAt ? Date.parse(exportedAt) - Date.parse(part.measuredAt) : NaN;
-    const freshness = !Number.isFinite(age) ? 'unverifiable' : age < -HOST_FUTURE_TOLERANCE_MS ? 'clock_skew'
-      : age > HOST_REPORT_MAX_AGE_MS || Date.parse(exportedAt) - Date.parse(network.measuredAt) > HOST_REPORT_MAX_AGE_MS ? 'stale' : 'recent';
+    const freshness = hostSourceFreshness(part?.measuredAt, now);
     const state = part?.source === expectedPart && part.status === 'ok' ? 'observed'
       : part?.source === expectedPart && part.status === 'partial' ? 'partial' : 'unavailable';
-    return { status: state, value: state === 'unavailable' ? null : boundedCount(checked[key]?.length), unit,
+    return { status: state, value: state === 'unavailable' ? null : boundedCount(network[key]?.length), unit,
       source: expectedPart, measuredAt: part?.measuredAt || null, freshness,
       reason: state === 'observed' ? null : hostReason(part?.reason) };
   };
@@ -549,8 +562,13 @@ export function buildClaireHostAggregateEvidence(report, exportedAt = new Date()
       : ['enabled', 'disabled'].includes(firewall?.state) ? 1 : null;
   const firewallUnit = report.platform === 'win32' ? 'profiles'
     : report.platform === 'linux' ? 'observed-tools' : 'application-firewall';
-  const eventCount = (log, kind) => observation(log?.status === 'ok' ? log[kind] : null,
-    'events/24h', 'windowsEvents', log?.reason || events?.reason || 'SOURCE_NOT_OBSERVED');
+  const eventCount = (log, kind) => {
+    const result = observation(log?.status === 'ok' ? log[kind] : null,
+      'events/24h', 'windowsEvents', log?.reason || events?.reason || 'SOURCE_NOT_OBSERVED');
+    // A validated successful log remains observed when its sibling is unavailable.
+    return log?.status === 'ok' && result.value !== null && ['observed', 'partial'].includes(result.status)
+      ? { ...result, status: 'observed', reason: null } : result;
+  };
   const status = Object.fromEntries(Object.keys(expected).map(name => [name, origin(name)]));
   const applicable = Object.values(status).filter(row => row.state !== 'not_applicable');
   const observedFeeds = applicable.filter(row => row.state === 'observed' && row.freshness === 'recent').length;
@@ -747,6 +765,18 @@ export function hostPanel(state, mode) {
         : HOST_REASON_GUIDANCE.NOT_SELECTED, 'muted');
   progress.setAttribute('role', 'status');
   progress.setAttribute('aria-live', 'polite');
+  const exportStatus = hostNode('div', null, 'muted');
+  exportStatus.id = 'student-host-export-status';
+  exportStatus.setAttribute('role', 'status');
+  exportStatus.setAttribute('aria-live', 'polite');
+  const renderExportOutcome = () => {
+    const message = state.hostExportOutcome === 'requested'
+      ? '주소·식별자 제외 집계 JSON 저장을 요청했습니다. 다운로드 결과를 확인하세요. 원본 주소·DNS·SDP 사건 제외 · 시각/건수는 포함됩니다.'
+      : state.hostExportOutcome === 'failed'
+        ? '집계 파일 저장 확인 불가 · 보고서와 브라우저 파일 저장 권한을 확인하세요. 자동 재시도하지 않습니다.' : '';
+    // Preserve the report's save outcome without rewriting unchanged status text on a redraw.
+    if (exportStatus.textContent !== message) exportStatus.textContent = message;
+  };
   const cardsRoot = hostNode('div');
   cardsRoot.className = 'student-host-cards';
   cardsRoot.setAttribute('aria-label', '네트워크, 방화벽, Windows 기록, SDP 네 가지 상태');
@@ -763,7 +793,7 @@ export function hostPanel(state, mode) {
     fixedControls.set('dashboard-link', unifiedLink);
     actionBar.append(unifiedLink);
   }
-  region.append(cardsRoot, actionBar, progress, help, dataRoot);
+  region.append(cardsRoot, actionBar, progress, exportStatus, help, dataRoot);
 
   // Element references also cover details relocated outside the panel by the
   // dashboard. One snapshot handles local redraw and whole status-slot replacement.
@@ -808,11 +838,8 @@ export function hostPanel(state, mode) {
     disclosures.set(key, detail); controls.set(key, summary);
     return detail;
   };
-  const partIsCurrent = (part, quality, now) => {
-    const age = part?.measuredAt ? now - Date.parse(part.measuredAt) : NaN;
-    return quality.freshness === 'recent' && Number.isFinite(age)
-      && age >= -HOST_FUTURE_TOLERANCE_MS && age <= HOST_REPORT_MAX_AGE_MS;
-  };
+  const partIsCurrent = (part, quality, now) => quality.freshness === 'recent'
+    && hostSourceFreshness(part?.measuredAt, now) === 'recent';
   const freshnessSignature = (quality, now) => [quality.freshness,
     ...Object.values(quality.feeds).map(feed => feed.freshness),
     ...['interfaces', 'dns'].map(key => partIsCurrent(state.latest?.network?.parts?.[key], quality, now))].join('|');
@@ -936,7 +963,7 @@ export function hostPanel(state, mode) {
     if (net?.status === 'ok' || net?.status === 'partial') {
       for (const iface of net.interfaces) netSection.append(hostNode('p', iface.name + ': '
         + (iface.addresses.length ? iface.addresses.map(item => item.family + ' ' + item.address + (item.internal ? ' (loopback)' : '')).join(' · ') : 'IP 주소 확인 불가'), 'muted'));
-      netSection.append(hostNode('p', 'DNS: ' + (net.dns.length ? net.dns.join(', ') : net.parts?.dns?.status === 'ok' ? '조회 결과 0개' : '확인 불가') + ' · 기본 게이트웨이: 확인 불가(이번 수집 대상 제외)', 'muted'));
+      netSection.append(hostNode('p', 'DNS: ' + (net.dns.length ? net.dns.join(', ') : (net.parts?.dns?.status === 'ok' || (!net.parts && net.status === 'ok')) ? '조회 결과 0개' : '확인 불가') + ' · 기본 게이트웨이: 확인 불가(이번 수집 대상 제외)', 'muted'));
     } else netSection.append(hostNode('p', reasonLine(net), 'state state-error'));
     // Network details follow the comparison and event summary.
     const fwSection = disclosure('firewall', '방화벽 상세 · 읽기 전용 (Enter/Space로 펼치기)');
@@ -1042,6 +1069,7 @@ export function hostPanel(state, mode) {
           + (state.hostConflict ? ' · 동일 생성 시각에 상충하는 보고서가 있어 해당 시각의 비교를 제외했습니다.' : '')
           + ' · 사용자 선택 파일(원본·실측 여부 미인증) · 조회 실패를 예시 수치로 대체하지 않습니다.'
           : HOST_REASON_GUIDANCE.NOT_SELECTED;
+    renderExportOutcome();
     region.setAttribute('aria-busy', state.pending ? 'true' : 'false');
     // The click guard blocks repeat selection while the file reads, preserving keyboard focus.
     retry.setAttribute('aria-disabled', state.pending ? 'true' : 'false');
@@ -1084,6 +1112,8 @@ export function hostPanel(state, mode) {
   });
   exportButton.addEventListener('click', () => {
     if (state.pending || state.hostConflict === true || state.latest?.status !== 'ok') return;
+    state.hostExportOutcome = null;
+    renderExportOutcome();
     try {
       const evidence = buildClaireHostAggregateEvidence(state.latest);
       const bytes = new Blob([JSON.stringify(evidence, null, 2)], { type: 'application/json' });
@@ -1096,14 +1126,15 @@ export function hostPanel(state, mode) {
         link.download = 'claire-host-aggregates-' + evidence.provenance.generatedAt.slice(0, 10) + '.json';
         document.body.append(link);
         link.click();
-        progress.textContent = '주소·식별자 제외 집계 JSON 저장을 요청했습니다. 다운로드 결과를 확인하세요. 원본 주소·DNS·SDP 사건 제외 · 시각/건수는 포함됩니다.';
+        state.hostExportOutcome = 'requested';
       } finally {
         try { link?.remove(); } catch {}
         setTimeout(() => { try { URL.revokeObjectURL(url); } catch {} }, 5000);
       }
     } catch {
-      progress.textContent = '집계 파일 저장 확인 불가 · 보고서와 브라우저 파일 저장 권한을 확인하세요. 자동 재시도하지 않습니다.';
+      state.hostExportOutcome = 'failed';
     }
+    renderExportOutcome();
   });
   fileInput.addEventListener('change', async () => {
     const file = fileInput.files?.[0];
@@ -1111,6 +1142,7 @@ export function hostPanel(state, mode) {
     const id = ++state.requestId;
     state.hostReadCancel?.();
     state.pending = true; state.error = null; state.latest = null;
+    state.hostExportOutcome = null;
     state.loadedAt = null;
     state.compareConfirmed = false;
     state.comparePair = null;

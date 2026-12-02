@@ -4,6 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import * as model from '../public/dashboard-model.mjs';
+import { hostPanel as actualHostPanel } from '../student/extension.mjs';
+import { collectHostObservation } from '../student/collect-host.mjs';
 
 const flush = async () => { for (let n = 0; n < 3; n++) await new Promise(resolve => setImmediate(resolve)); };
 const iso = time => new Date(time).toISOString();
@@ -27,19 +29,30 @@ class Element {
   constructor(tag = 'div') {
     this.tagName = tag.toUpperCase(); this.handlers = new Map(); this.children = []; this.dataset = {};
     this.value = 'all'; this.disabled = false; this.hidden = false; this._text = ''; this.writes = 0;
-    this.attributes = new Map(); this.style = {}; this.isConnected = true; this.parentElement = null;
+    this.attributes = new Map(); this.style = {}; this.parentElement = null;
     this.ownerDocument = null; this.className = ''; this.open = false;
   }
-  set textContent(value) { this._text = String(value); this.children = []; this.writes++; }
+  get isConnected() { return this === this.ownerDocument?.body || this.parentElement?.isConnected === true; }
+  set textContent(value) { this.replaceChildren(); this._text = String(value); this.writes++; }
   get textContent() { return this._text + this.children.map(child => child.textContent || '').join(''); }
   append(...children) { for (const child of children) { if (child.parentElement) child.parentElement.children = child.parentElement.children.filter(item => item !== child); child.parentElement = this; this.children.push(child); } }
-  replaceChildren(...children) { this.children = []; this._text = ''; this.append(...children); }
-  replaceWith(replacement) { if (!this.parentElement) return; const parent = this.parentElement, index = parent.children.indexOf(this); if (index < 0) return; parent.children[index] = replacement; replacement.parentElement = parent; this.parentElement = null; }
+  replaceChildren(...children) {
+    if (this.children.some(child => child.contains(this.ownerDocument?.activeElement))) this.ownerDocument.activeElement = this.ownerDocument.body;
+    for (const child of this.children) child.parentElement = null;
+    this.children = []; this._text = ''; this.append(...children);
+  }
+  replaceWith(replacement) {
+    if (!this.parentElement) return;
+    const parent = this.parentElement, index = parent.children.indexOf(this); if (index < 0) return;
+    if (this.contains(this.ownerDocument?.activeElement)) this.ownerDocument.activeElement = this.ownerDocument.body;
+    parent.children[index] = replacement; replacement.parentElement = parent; this.parentElement = null;
+  }
   setAttribute(name, value) { this.attributes.set(name, String(value)); }
   getAttribute(name) { return this.attributes.get(name) ?? null; }
   removeAttribute(name) { this.attributes.delete(name); }
-  addEventListener(name, fn) { this.handlers.set(name, fn); }
+  addEventListener(name, fn) { const previous = this.handlers.get(name); this.handlers.set(name, previous ? event => { previous(event); return fn(event); } : fn); }
   matches(selector) {
+    if (selector.startsWith('#')) return this.id === selector.slice(1);
     if (selector === 'details[open]') return this.tagName === 'DETAILS' && this.open;
     if (selector === 'button:not(:disabled)') return this.tagName === 'BUTTON' && !this.disabled;
     if (selector === 'a[href]') return this.tagName === 'A' && Boolean(this.href || this.getAttribute('href'));
@@ -67,16 +80,21 @@ class Element {
   }
   contains(child) { return child === this || this.children.some(el => el.contains?.(child)); }
   click() { if (!this.disabled) return this.handlers.get('click')?.({ target: this }); }
-  remove() { if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(el => el !== this); }
-  focus(options = {}) { this.focused = true; this.focusOptions = options; if (this.ownerDocument) this.ownerDocument.activeElement = this; }
+  remove() {
+    if (!this.parentElement) return;
+    if (this.contains(this.ownerDocument?.activeElement)) this.ownerDocument.activeElement = this.ownerDocument.body;
+    this.parentElement.children = this.parentElement.children.filter(el => el !== this); this.parentElement = null;
+  }
+  focus(options = {}) { this.focused = true; this.focusOptions = options; if (this.ownerDocument && this.isConnected && !this.disabled) this.ownerDocument.activeElement = this; }
+  blur() { if (this.ownerDocument?.activeElement === this) this.ownerDocument.activeElement = this.ownerDocument.body; }
 }
 
-async function browser(t, { delayedEvents = false, throwingPanel = false, blockedDownload = false, layoutFailureFixture = false, failedModule = false, pendingModule = false, transportFailure = false } = {}) {
+async function browser(t, { delayedEvents = false, throwingPanel = false, blockedDownload = false, layoutFailureFixture = false, failedModule = false, pendingModule = false, transportFailure = false, actualHost = false } = {}) {
   const elements = new Map(), timers = new Map(), calls = [], deferred = [];
   let timerId = 0;
-  const window = new Element(), document = new Element(); document.body = new Element('body'); document.hidden = false;
+  const window = new Element(), document = new Element(); document.body = new Element('body'); document.body.ownerDocument = document; document.activeElement = document.body; document.hidden = false;
   const make = tag => { const element = new Element(tag); element.ownerDocument = document; return element; };
-  document.getElementById = id => { if (!elements.has(id)) elements.set(id, make()); return elements.get(id); };
+  document.getElementById = id => { if (!elements.has(id)) { const element = make(); element.id = id; elements.set(id, element); document.body.append(element); } return elements.get(id); };
   document.createElement = tag => make(tag); document.createElementNS = (_, tag) => make(tag);
   let failPanel = throwingPanel, failModule = failedModule, holdModule = pendingModule;
   const moduleAttempts = [], moduleWaiters = [];
@@ -96,8 +114,13 @@ async function browser(t, { delayedEvents = false, throwingPanel = false, blocke
     if (path === '/api/events' && delayedEvents) return new Promise(resolve => deferred.push(resolve));
     return json(path === '/api/me' ? identity() : events());
   };
-  const hostPanel = state => {
+  const hostPanel = (state, mode) => {
     if (failPanel) throw Error('PRIVATE_HOST_RENDER_DETAIL');
+    if (actualHost) {
+      const panel = actualHostPanel(state, mode), redraw = state.hostRedraw;
+      state.hostRedraw = () => { if (failPanel) throw Error('PRIVATE_HOST_RENDER_DETAIL'); redraw(); };
+      return panel;
+    }
     const region = make('section'), detail = make('div'); detail.setAttribute('data-host-report-details', '');
     if (layoutFailureFixture) {
       const button = make('button'); button.type = 'button'; button.textContent = '보고서 선택'; button.setAttribute('aria-label', '보고서 선택');
@@ -126,6 +149,16 @@ async function browser(t, { delayedEvents = false, throwingPanel = false, blocke
   const source = (await readFile(new URL('../public/dashboard.mjs', import.meta.url), 'utf8'))
     .replace(/^(?:import\s*\{[\s\S]*?\}\s*from\s*['"][^'"]+['"];\s*)+/u, '')
     .replace('import(hostModuleUrl)', 'loadStudentModule(hostModuleUrl)');
+  if (actualHost) {
+    const previousDocument = globalThis.document, previousWindow = globalThis.window;
+    globalThis.document = document; globalThis.window = window;
+    window.location = { pathname: '/dashboard.html' };
+    window.setInterval = context.setInterval; window.clearInterval = context.clearInterval;
+    t.after(() => {
+      if (previousDocument === undefined) delete globalThis.document; else globalThis.document = previousDocument;
+      if (previousWindow === undefined) delete globalThis.window; else globalThis.window = previousWindow;
+    });
+  }
   vm.runInContext(source, context);
   await flush();
   return { get: document.getElementById, context, window, document, timers, calls, deferred, revoked, moduleAttempts, moduleWaiters, hostPanel,
@@ -364,6 +397,106 @@ test('host failure and recovery do not steal an independent user focus destinati
   assert.equal(b.get('host-report-content').querySelector('summary').focusOptions, undefined);
 });
 
+
+async function selectSyntheticHostReport(b) {
+  const report = await collectHostObservation({
+    platform: 'win32', clock: () => Date.now(), networkInterfaces: () => ({}), dnsServers: () => [],
+    run: async (_path, args) => args.at(-1).includes('Get-NetFirewallProfile')
+      ? JSON.stringify({ profiles: ['Domain', 'Private', 'Public'].map(Name => ({
+        Name, Enabled: true, DefaultInboundAction: 'Block', DefaultOutboundAction: 'Allow',
+      })) })
+      : JSON.stringify({ System: { status: 'ok', warning: 1, error: 0 }, Application: { status: 'ok', warning: 2, error: 0 } }),
+  });
+  const value = JSON.stringify(report), input = b.get('integrated-host-root').querySelector('input');
+  input.files = [{ size: Buffer.byteLength(value), text: async () => value }];
+  await input.handlers.get('change')(); await flush();
+}
+
+test('partial host redraw failure restores removed focus and retains disclosure recovery', async t => {
+  const b = await browser(t, { layoutFailureFixture: true, actualHost: true });
+  await selectSyntheticHostReport(b);
+  const report = b.get('host-report-content'), details = report.querySelector('details');
+  details.open = true;
+  const summary = details.querySelector('summary'); summary.focus();
+  const create = b.document.createElement; let failed = false;
+  b.document.createElement = tag => {
+    if (tag === 'details' && !failed) {
+      failed = true; assert.equal(summary.isConnected, false);
+      throw Error('ordinary partial renderer failure');
+    }
+    return create(tag);
+  };
+  vm.runInContext('hostState.hostRedraw()', b.context); b.document.createElement = create;
+  const retry = b.get('integrated-host-root').querySelector('button');
+  assert.equal(failed, true);
+  assert.equal(b.document.activeElement === retry, true, 'removed host focus belongs to this rendering attempt');
+  assert.notEqual(retry.focusOptions?.preventScroll, true);
+  retry.click(); await flush();
+  assert.equal(report.querySelector('details').open, true);
+  assert.equal(b.document.activeElement === report.querySelector('summary'), true);
+  assert.notEqual(b.document.activeElement.focusOptions?.preventScroll, true);
+});
+
+test('partial host panel replacement restores focus after report content was removed', async t => {
+  const b = await browser(t, { layoutFailureFixture: true, actualHost: true });
+  await selectSyntheticHostReport(b);
+  const summary = b.get('host-report-content').querySelector('summary'); summary.focus();
+  const root = b.get('integrated-host-root'), replace = root.replaceChildren; let failed = false;
+  root.replaceChildren = function (...children) {
+    if (!failed) {
+      failed = true; assert.equal(summary.isConnected, false);
+      throw Error('ordinary partial panel replacement failure');
+    }
+    return replace.apply(this, children);
+  };
+  vm.runInContext("renderHostObservation('demo')", b.context); root.replaceChildren = replace;
+  await flush();
+  const retry = root.querySelector('button');
+  assert.equal(failed, true);
+  assert.equal(b.document.activeElement === retry, true);
+  assert.notEqual(retry.focusOptions?.preventScroll, true);
+});
+
+test('partial host redraw failure leaves an independent live focus destination alone', async t => {
+  const b = await browser(t, { layoutFailureFixture: true, actualHost: true });
+  await selectSyntheticHostReport(b);
+  const outside = b.get('sample-once'); outside.focus();
+  const create = b.document.createElement; let failed = false;
+  b.document.createElement = tag => {
+    if (tag === 'details' && !failed) { failed = true; throw Error('ordinary partial renderer failure'); }
+    return create(tag);
+  };
+  vm.runInContext('hostState.hostRedraw()', b.context); b.document.createElement = create;
+  assert.equal(failed, true);
+  assert.equal(b.document.activeElement === outside, true);
+  assert.equal(b.get('integrated-host-root').querySelector('button').focusOptions, undefined);
+});
+
+test('host retry does not inherit focus ownership from an older failed summary', async t => {
+  const b = await browser(t, { layoutFailureFixture: true, actualHost: true });
+  await selectSyntheticHostReport(b);
+  b.get('host-report-content').querySelector('summary').focus(); b.setPanelFailure(true);
+  vm.runInContext('hostState.hostRedraw()', b.context);
+  const retry = b.get('integrated-host-root').querySelector('button');
+  const outside = b.get('sample-once'); outside.focus(); outside.blur();
+  retry.click(); await flush();
+  assert.equal(b.document.activeElement === b.document.body, true);
+  assert.equal(b.get('integrated-host-root').querySelector('button').focusOptions, undefined);
+});
+
+test('actual host redraw restores equivalent summary focus with preventScroll', async t => {
+  const b = await browser(t, { actualHost: true });
+  await selectSyntheticHostReport(b);
+  const report = b.get('host-report-content'), previous = report.querySelector('summary');
+  report.querySelector('details').open = true; previous.focus();
+  vm.runInContext('hostState.hostRedraw()', b.context);
+  const current = report.querySelector('summary');
+  assert.equal(current === previous, false);
+  assert.equal(b.document.activeElement === current, true);
+  assert.equal(current.focusOptions?.preventScroll, true);
+  assert.equal(report.querySelector('details').open, true);
+});
+
 test('bounded history repaint notices a same-time gap without repainting unchanged rows', async t => {
   const b = await browser(t);
   vm.runInContext('history=Array.from({length:120},(_,i)=>({time:Date.now()-120000+i*1000,cpu:30,memory:50,metrics:{cpu:{status:"ok",value:30,unit:"%"},memory:{status:"ok",value:50,unit:"%"},disk:{status:"ok",value:1,unit:"GiB"}}}));renderMeasurementRecords();', b.context);
@@ -415,7 +548,8 @@ test('measurement download request feedback survives count redraws without claim
   const message = status.textContent;
   assert.match(message, /JSON 저장을 요청했습니다.*다운로드 결과를 확인/u);
   assert.equal(b.document.activeElement, button);
-  assert.equal(b.document.body.children.length, 0, 'the temporary download anchor is removed');
+  assert.equal(b.document.body.querySelectorAll('a[href]').some(anchor => Boolean(anchor.download)), false,
+    'the temporary download anchor is removed while the page controls remain mounted');
   vm.runInContext('history=appendGap(history,Date.now()+1);renderMeasurementRecords();', b.context);
   assert.equal(b.get('measurement-export-status'), status);
   assert.equal(status.textContent, message, 'routine record-count updates must not erase the download outcome');
@@ -429,7 +563,7 @@ test('expired measurement records explain missing export data in the result stat
   assert.match(b.get('measurement-export-status').textContent, /저장할 최근 10분 기록이 없습니다/u);
   assert.equal(b.get('measurement-note').textContent, count);
   assert.equal(b.document.activeElement, button);
-  assert.equal(b.document.body.children.length, 0);
+  assert.equal(b.document.body.querySelectorAll('a[href]').some(anchor => Boolean(anchor.download)), false);
 });
 
 test('unchanged polite status text is not rewritten on every UI tick', async t => {
@@ -523,3 +657,35 @@ test('disk-only partial failure closes the monitoring interval but retains the s
   assert.equal(b.get('cpu-value').textContent, '60.0');
   assert.match(b.get('trend-headline').textContent, /완료 구간/);
 });
+
+for (const [attempt, elapsed] of [
+  ['initial', 11999], ['initial', 12000], ['initial', 12001],
+  ['retry', 11999], ['retry', 12000],
+]) {
+  test(`student module deadline on ${attempt} accepts only timely completion (${elapsed}ms)`, async t => {
+    let now = 1000;
+    t.mock.method(performance, 'now', () => now);
+    const b = await browser(t, { pendingModule: true, layoutFailureFixture: true });
+    const root = b.get('integrated-host-root');
+    if (attempt === 'retry') {
+      b.moduleWaiters[0].reject(Error('synthetic load failure'));
+      await flush();
+      now += 20000;
+      const retry = root.querySelector('.host-loading-actions').querySelector('button');
+      retry.focus();
+      retry.click();
+    }
+    // Resolve the import before its queued timeout callback gets to run.
+    now += elapsed;
+    const panel = t.mock.fn(b.hostPanel);
+    b.moduleWaiters.at(-1).resolve({ hostPanel: panel });
+    await flush();
+    assert.equal(panel.mock.callCount(), elapsed < 12000 ? 1 : 0);
+    const button = root.querySelector('button');
+    assert.equal(button.textContent, elapsed < 12000 ? '보고서 선택' : '학생 관측 표시 다시 열기');
+    assert.equal(b.moduleAttempts.length, attempt === 'retry' ? 2 : 1);
+    assert.equal([...b.timers.values()].some(timer => timer.type === 'timeout' && timer.delay === 12000), false);
+    assert.equal(b.get('sample-once').getAttribute('aria-disabled'), 'false');
+    if (attempt === 'retry') assert.equal(b.document.activeElement, button);
+  });
+}

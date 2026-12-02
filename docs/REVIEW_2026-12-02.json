@@ -1,0 +1,32 @@
+{
+  "date": "2026-12-02",
+  "reviewedBase": "f36ddb91661d7a3b2a6e5ae02640b643f8a04197",
+  "combinedCommitParent": "79d6483e67fa7c98d8e995e9885b8b195c3a1b90",
+  "sourceFingerprintSha256": "841b719636200a8e6bacd3b21a36f24687b7035deecd2a5088d154367875c03c",
+  "fingerprintDefinition": "SHA-256 of lexicographically sorted staged Git entries (git ls-files --stage -z), with a NUL after every entry. Only this review record is excluded.",
+  "finding": "The dashboard student module could finish at or after the 12-second deadline and initialize its panel while the timeout callback was still queued. The existing generation and loading guards alone accepted that result.",
+  "repair": "Each load or explicit retry captures one monotonic deadline. A current attempt completing at or after that deadline takes the existing recovery path before the renderer is accepted or called.",
+  "relatedPaths": "The root device and operations imports, and the app connection and student imports, already check absolute deadlines before initialization.",
+  "validation": {
+    "runtime": "Node 24.22.3",
+    "boundaryCommand": "node --test --test-reporter=tap --test-name-pattern='student module deadline' on-client/test/dashboard-resilience.test.mjs",
+    "boundaryBefore": {"passed": 2, "failed": 3},
+    "boundaryAfter": {"passed": 5, "failed": 0},
+    "selectedCommand": "node --test --test-reporter=tap on-client/test/dashboard.test.mjs on-client/test/dashboard-regression.test.mjs on-client/test/dashboard-lifecycle.test.mjs on-client/test/dashboard-resilience.test.mjs on-client/test/student-host-view.test.mjs on-client/test/student-event-view.test.mjs on-client/test/host-collection.test.mjs on-client/test/local-pc-metrics.test.mjs on-client/test/observatory-regression.test.mjs test/docs-consistency.test.mjs",
+    "selected": {"passed": 205, "failed": 0, "cancelled": 0, "skipped": 0},
+    "scope": "The deterministic deadline cases use the dashboard entry code with a synthetic DOM, clock and module promise. External CI outcomes are associated with the published commit in GitHub Actions."
+  },
+  "review": {
+    "requiredReviewers": 7, "requiredUnanimousRounds": 1, "previousVotesCounted": 0, "completedUnanimousRounds": 1,
+    "round": [
+      {"reviewer":"dec02_lifetime","criterion":"Deadlines and asynchronous ownership","verdict":"PASS","evidence":"8 focused checks passed including late callbacks, retry limits and page restoration."},
+      {"reviewer":"dec02_ux","criterion":"Accessible recovery and keyboard focus","verdict":"PASS","evidence":"14 focused checks passed including retained external focus, exhausted retry guidance and independent measurement."},
+      {"reviewer":"dec02_regression","criterion":"Regression oracles and test isolation","verdict":"PASS","evidence":"Original test bytes preserved. Verified first baseline 2/5 and reran candidate 5/5, including actual renderer call counts."},
+      {"reviewer":"dec02_measurement","criterion":"Measurement and data continuity","verdict":"PASS","evidence":"6 focused checks passed covering independent measurement, cache reuse, partial sensor failure and retained history."},
+      {"reviewer":"dec02_sources","criterion":"Host evidence provenance and export compatibility","verdict":"PASS","evidence":"12 behavioral checks passed covering source times, Windows partial results, metadata and download failure. Host parser and earlier ledger preserved."},
+      {"reviewer":"dec02_documentation","criterion":"Documentation and supported behavior","verdict":"PASS","evidence":"7 documentation checks passed. Verified button names, deadline, retry exhaustion and startup instructions."},
+      {"reviewer":"dec02_git_quality","criterion":"Git history, manifest and reproducibility","verdict":"PASS","evidence":"Candidate fingerprint matched. Verified 11 paths vs combined parent, 5 paths vs prior tip, 21 protected files and three prior review records."}
+    ],
+    "meaning": "All seven reviewers reported no required correction in their assigned scope on the same source. Focused counts overlap."
+  }
+}

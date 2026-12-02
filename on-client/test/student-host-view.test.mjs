@@ -86,6 +86,7 @@ class ElementStub {
   get firstElementChild() { return this.children[0] || null; }
   get isConnected() { return this === globalThis.document?.body || this.parentElement?.isConnected === true; }
   append(...children) { for (const child of children) { if (child.parentElement) child.parentElement.children=child.parentElement.children.filter(item=>item!==child); child.parentElement=this; this.children.push(child); } }
+  remove() { if (this.parentElement) this.parentElement.children=this.parentElement.children.filter(child=>child!==this); this.parentElement=null; }
   replaceChildren(...children) {
     if (this.children.some(child=>child.contains(globalThis.document?.activeElement))) globalThis.document.activeElement=globalThis.document.body;
     for (const child of this.children) child.parentElement=null;
@@ -512,10 +513,13 @@ test('aggregate includes each source freshness and the exact Windows window', as
   assert.equal(evidence.provenance.freshness, 'recent');
   assert.equal(evidence.provenance.coverage, 'partial');
   assert.equal(evidence.sourceStatus.network.freshness, 'stale');
-  assert.equal(evidence.measurements.networkInterfaces.freshness, 'stale');
+  assert.equal(evidence.measurements.networkInterfaces.freshness, 'recent');
   assert.equal(evidence.measurements.windowsSystemErrors.freshness, 'recent');
   assert.deepEqual(evidence.windowsEventWindow, { start: parsed.windowsEvents.windowStart, end: parsed.windowsEvents.windowEnd });
   assert.equal(evidence.provenance.platform, 'win32');
+  const legacy = structuredClone(parsed);
+  delete legacy.network.parts;
+  assert.equal(buildClaireHostAggregateEvidence(legacy, at).measurements.networkInterfaces.freshness, 'stale');
 });
 
 test('unknown report reason strings are not reflected into rendered or normalized output', async () => {
@@ -558,6 +562,128 @@ test('host aggregate export removes its anchor when a browser click fails and re
   });
 });
 
+for (const outcome of ['requested', 'failed']) {
+  test(`host export ${outcome} feedback survives provided status replacement and cancelled selection`, async t => {
+    await withDocument(async () => {
+      const requested = /집계 JSON 저장을 요청했습니다/;
+      const failed = /집계 파일 저장 확인 불가/;
+      const message = outcome === 'requested' ? requested : failed;
+      let fails = outcome === 'failed', saves = 0, reads = 0;
+      const timers = new Map(); let timerId = 0;
+      t.mock.method(globalThis, 'setTimeout', (fn, delay) => { const id = ++timerId; timers.set(id, { fn, delay }); return id; });
+      t.mock.method(globalThis, 'clearTimeout', id => timers.delete(id));
+      t.mock.method(URL, 'createObjectURL', () => { saves++; if (fails) throw Error('ordinary download unavailable'); return 'blob:host-export-journey'; });
+      t.mock.method(URL, 'revokeObjectURL', () => {});
+      const view = createStudentView(), mount = document.createElement('div'), outside = document.createElement('button');
+      document.body.append(mount, outside);
+      let root = view.renderStatus({ mode: 'disconnected' }); mount.append(root);
+      const input = () => root.querySelector('#student-host-observation-file');
+      const output = () => root.querySelectorAll('button').find(el => el.textContent.includes('집계 JSON 저장'));
+      const result = () => root.querySelector('#student-host-export-status');
+      const value = JSON.stringify(await report('win32', Date.now()));
+      input().files = [{ size: Buffer.byteLength(value), text: async () => { reads++; return value; } }];
+      await input().dispatch('change');
+      await output().click();
+      assert.match(root.textContent, message);
+      outside.focus();
+      for (const mode of ['disconnected', 'demo']) {
+        root = view.renderStatus({ mode }); mount.replaceChildren(root); await Promise.resolve();
+        assert.match(root.textContent, message, 'unrelated provided status replacements retain the save outcome');
+        assert.match(root.textContent, /4건 \/ 24시간/);
+        assert.equal(document.activeElement, outside);
+      }
+      assert.equal(result().getAttribute('role'), 'status');
+      assert.equal(result().getAttribute('aria-live'), 'polite');
+      assert.match(result().textContent, message);
+      const readStatus = root.find(el => el.tagName === 'P' && el.getAttribute('role') === 'status');
+      assert.match(readStatus.textContent, /파일 확인/);
+      assert.doesNotMatch(readStatus.textContent, /저장/);
+      assert.equal(reads, 1); assert.equal(saves, 1);
+
+      await root.querySelector('button').click();
+      input().files = []; await input().dispatch('change');
+      assert.match(result().textContent, message, 'a cancelled chooser does not replace the selected report or its outcome');
+      assert.equal(reads, 1); assert.equal(saves, 1);
+
+      fails = !fails; await output().click();
+      assert.match(result().textContent, fails ? failed : requested);
+      assert.doesNotMatch(result().textContent, message, 'a new save replaces the prior outcome');
+      assert.equal(saves, 2);
+
+      let finish;
+      input().files = [{ size: 100, text: () => { reads++; return new Promise(resolve => { finish = resolve; }); } }];
+      const loading = input().dispatch('change');
+      assert.equal(result().textContent, '', 'an actual new file clears the prior report save result immediately');
+      assert.match(root.textContent, /읽고 검증하는 중/);
+      await output().click(); assert.equal(saves, 2, 'pending imports cannot initiate another save');
+      root = view.renderStatus({ mode: 'demo' }); mount.replaceChildren(root); await Promise.resolve();
+      assert.equal(result().textContent, '');
+      finish('{invalid-json'); await loading;
+      assert.equal(result().textContent, '');
+      assert.match(root.textContent, /확인 불가/);
+      await output().click(); assert.equal(saves, 2, 'an invalid replacement cannot export an earlier report');
+      assert.equal(reads, 2);
+      assert.equal(document.activeElement, outside);
+      for (const timer of timers.values()) { assert.equal(timer.delay, 5000); timer.fn(); }
+    });
+  });
+
+  test(`host export ${outcome} feedback survives freshness redraw without repeated live-region writes or cleanup leaks`, async t => {
+    await withDocument(async () => {
+      const previousWindow = globalThis.window;
+      let now = T + 900_000, tick, saves = 0;
+      const timers = [], revoked = [];
+      t.mock.method(Date, 'now', () => now);
+      globalThis.window = { location: { pathname: '/' }, setInterval(fn) { tick = fn; return 1; }, clearInterval() {}, addEventListener() {} };
+      t.mock.method(URL, 'createObjectURL', () => { saves++; return 'blob:host-export-cleanup'; });
+      t.mock.method(URL, 'revokeObjectURL', url => revoked.push(url));
+      t.mock.method(globalThis, 'setTimeout', (fn, delay) => { timers.push({ fn, delay }); return timers.length; });
+      try {
+        const latest = normalizeHostObservation(await report('win32', T), now);
+        const state = { pending:false, latest, loadedAt:new Date(T).toISOString(), history:[], error:null, requestId:0 };
+        let root = hostPanel(state, 'disconnected');
+        const mount = document.createElement('div'), outside = document.createElement('button');
+        document.body.append(mount, outside); mount.append(root); outside.focus();
+        const create = document.createElement;
+        t.mock.method(document, 'createElement', tag => {
+          const element = create(tag);
+          if (tag === 'a' && outcome === 'failed') element.click = () => { throw Error('ordinary click unavailable'); };
+          return element;
+        });
+        const output = () => root.querySelectorAll('button').find(el => el.textContent.includes('집계 JSON 저장'));
+        await output().click();
+        const message = outcome === 'requested' ? /집계 JSON 저장을 요청했습니다/ : /집계 파일 저장 확인 불가/;
+        assert.match(root.textContent, message);
+        assert.equal(document.body.children.filter(el => el.tagName === 'A').length, 0, 'temporary download anchor is removed');
+        const status = root.querySelector('#student-host-export-status');
+        assert.ok(status, 'the save outcome has its own live region');
+        const text = Object.getOwnPropertyDescriptor(ElementStub.prototype, 'textContent');
+        let writes = 0;
+        Object.defineProperty(status, 'textContent', { get() { return text.get.call(this); }, set(value) { writes++; text.set.call(this, value); } });
+        state.hostRedraw(); now++; tick();
+        assert.match(root.textContent, /오래된 보고서 또는 원천/);
+        assert.match(status.textContent, message);
+        assert.equal(writes, 0, 'unrelated redraws must not rewrite the unchanged live-region text');
+        root = hostPanel(state, 'demo'); mount.replaceChildren(root); await Promise.resolve();
+        assert.match(root.querySelector('#student-host-export-status').textContent, message);
+        assert.equal(state.latest, latest); assert.equal(saves, 1);
+        for (const flag of ['pending', 'hostConflict']) {
+          state[flag] = true; state.hostRedraw(); await output().click();
+          assert.equal(saves, 1, `${flag} blocks the export without replacing its outcome`);
+          assert.match(root.querySelector('#student-host-export-status').textContent, message);
+          state[flag] = false;
+        }
+        state.hostExportOutcome = 'unknown outcome'; state.hostRedraw();
+        assert.equal(root.querySelector('#student-host-export-status').textContent, '', 'only known outcome codes may be displayed');
+        assert.doesNotMatch(root.textContent, /unknown outcome|ordinary click unavailable/);
+        assert.equal(document.activeElement, outside);
+        assert.deepEqual(revoked, []); assert.equal(timers.length, 1); assert.equal(timers[0].delay, 5000);
+        timers[0].fn(); assert.deepEqual(revoked, ['blob:host-export-cleanup']);
+      } finally { if (previousWindow === undefined) delete globalThis.window; else globalThis.window = previousWindow; }
+    });
+  });
+}
+
 test('independent network evidence retains a valid count and never exports a failed DNS array as zero', async () => {
   const raw = await report('win32', T);
   raw.network.dns = [];
@@ -581,6 +707,49 @@ test('legacy v1 report without parts keeps the old validation contract', async (
   raw.network.dns = ['not-an-address'];
   assert.equal(normalizeHostObservation(raw, T).network.status, 'unavailable');
 });
+for (const scenario of [
+  { label: 'legacy success', legacy: true, status: 'ok', knownEmpty: true },
+  { label: 'explicit DNS success', legacy: false, status: 'ok', knownEmpty: true },
+  { label: 'legacy partial failure', legacy: true, status: 'partial', knownEmpty: false },
+  { label: 'legacy unavailable', legacy: true, status: 'unavailable', knownEmpty: false },
+  { label: 'explicit DNS failure', legacy: false, status: 'partial', knownEmpty: false },
+]) {
+  test(`host DNS empty display: ${scenario.label}`, async () => {
+    await withDocument(async () => {
+      const raw = await report('win32', Date.now());
+      raw.network.dns = [];
+      raw.network.status = scenario.status;
+      raw.network.reason = scenario.status === 'partial' ? 'NETWORK_PARTIAL'
+        : scenario.status === 'unavailable' ? 'NETWORK_READ_FAILED' : null;
+      if (scenario.legacy) delete raw.network.parts;
+      else if (scenario.status !== 'ok') Object.assign(raw.network.parts.dns,
+        { status: 'unavailable', reason: 'NETWORK_DNS_READ_FAILED' });
+      if (scenario.status === 'unavailable') raw.network.interfaces = [];
+      const parsed = normalizeHostObservation(raw);
+      assert.equal(parsed.status, 'ok');
+      assert.equal(parsed.network.status, scenario.status);
+      const metric = buildClaireHostAggregateEvidence(parsed).measurements.dnsServers;
+      if (scenario.knownEmpty) assert.deepEqual([metric.status, metric.value], ['observed', 0]);
+      else assert.notEqual(metric.status, 'observed');
+
+      const root = createStudentView().renderStatus({ mode: 'disconnected' });
+      document.body.append(root);
+      const input = root.find(el => el.tagName === 'INPUT' && el.type === 'file');
+      const value = JSON.stringify(raw);
+      input.files = [{ size: Buffer.byteLength(value), text: async () => value }];
+      await input.dispatch('change');
+      const detail = root.find(el => el.tagName === 'DETAILS'
+        && el.querySelector('summary')?.textContent.startsWith('네트워크 상세'));
+      assert.ok(detail, 'the selected report reaches the shared host panel');
+      if (scenario.knownEmpty) assert.match(detail.textContent, /DNS: 조회 결과 0개/u);
+      else {
+        assert.doesNotMatch(detail.textContent, /DNS: 조회 결과 0개/u);
+        if (scenario.status === 'partial') assert.match(detail.textContent, /DNS: 확인 불가/u);
+      }
+    });
+  });
+}
+
 test('different report generation times with the same Windows window are not a moving-window comparison', async () => {
   const raw = await report('win32', T);
   const first = normalizeHostObservation(raw, T);
@@ -904,4 +1073,246 @@ test('host read and fingerprint share one monotonic budget even before the timer
     assert.equal(state.history.length, 0);
     assert.equal(timers.size, 0);
   });
+});
+
+const evidenceStamp = time => new Date(time).toISOString();
+const eventMetricKeys = ['windowsSystemWarnings', 'windowsSystemErrors', 'windowsApplicationWarnings', 'windowsApplicationErrors'];
+
+test('host evidence keeps each network clock independent in both partial-source directions', async () => {
+  const names = { interfaces: 'networkInterfaces', dns: 'dnsServers' };
+  for (const fresh of ['interfaces', 'dns']) for (const siblingState of ['ok', 'partial', 'unavailable']) {
+    const raw = await report('win32', T), sibling = fresh === 'dns' ? 'interfaces' : 'dns';
+    raw.network.measuredAt = raw.network.parts[sibling].measuredAt = evidenceStamp(T - 20_000);
+    raw.network.parts[sibling].status = siblingState;
+    raw.network.parts[sibling].reason = siblingState === 'ok' ? null : siblingState === 'partial' ? 'RESULT_LIMIT' : 'PERMISSION_DENIED';
+    raw.network.status = siblingState === 'ok' ? 'ok' : 'partial';
+    if (siblingState === 'unavailable') raw.network[sibling] = [];
+    const at = T + 899_000, parsed = normalizeHostObservation(raw, at);
+    const output = buildClaireHostAggregateEvidence(parsed, evidenceStamp(at));
+    const own = output.measurements[names[fresh]], other = output.measurements[names[sibling]];
+    assert.equal(output.sourceStatus.network.freshness, 'stale');
+    assert.equal(output.sourceStatus.network.state, siblingState === 'ok' ? 'observed' : 'partial');
+    assert.deepEqual([own.status, own.value, own.freshness, own.reason], ['observed', 1, 'recent', null], fresh + '/' + siblingState);
+    assert.equal(own.measuredAt, evidenceStamp(T));
+    assert.equal(other.freshness, 'stale');
+    assert.equal(other.status, siblingState === 'ok' ? 'observed' : siblingState);
+    assert.equal(other.value, siblingState === 'unavailable' ? null : 1);
+  }
+});
+
+test('host evidence applies exact source-clock boundaries without discarding historical values', async () => {
+  for (const key of ['interfaces', 'dns']) for (const [offset, at, freshness] of [
+    [0, T + 900_000, 'recent'], [0, T + 900_001, 'stale'],
+    [5000, T, 'recent'], [5001, T, 'clock_skew'],
+  ]) {
+    const raw = await report('win32', T);
+    raw.network.parts[key].measuredAt = evidenceStamp(T + offset);
+    const parsed = normalizeHostObservation(raw, at);
+    const output = buildClaireHostAggregateEvidence(parsed, evidenceStamp(at));
+    const metric = output.measurements[key === 'interfaces' ? 'networkInterfaces' : 'dnsServers'];
+    assert.deepEqual([metric.status, metric.value, metric.freshness, metric.reason], ['observed', 1, freshness, null]);
+    assert.equal(output.sourceStatus.network.freshness, freshness);
+  }
+});
+
+test('host evidence preserves successful Windows logs while siblings fail or reach the cap', async () => {
+  for (const failed of ['system', 'application']) for (const failure of [
+    { status: 'unavailable', reason: 'PERMISSION_DENIED', warning: null, error: null },
+    { status: 'partial', reason: 'EVENT_LIMIT_EXCEEDED', warning: null, error: null },
+    { status: 'unavailable', reason: 'fixture-private-reason', warning: null, error: null },
+  ]) {
+    const raw = await report('win32', T), good = failed === 'system' ? 'application' : 'system';
+    raw.windowsEvents.status = 'partial';
+    raw.windowsEvents[failed] = failure;
+    raw.windowsEvents[good] = { status: 'ok', warning: 0, error: 2 };
+    const parsed = normalizeHostObservation(raw, T), before = structuredClone(parsed);
+    const output = buildClaireHostAggregateEvidence(parsed, evidenceStamp(T));
+    assert.equal(output.sourceStatus.windowsEvents.state, 'partial');
+    assert.equal(output.provenance.coverage, 'partial');
+    const goodPrefix = good === 'system' ? 'windowsSystem' : 'windowsApplication';
+    const failedPrefix = failed === 'system' ? 'windowsSystem' : 'windowsApplication';
+    for (const [kind, value] of [['Warnings', 0], ['Errors', 2]]) {
+      const metric = output.measurements[goodPrefix + kind];
+      assert.deepEqual([metric.status, metric.value, metric.reason], ['observed', value, null]);
+      const rejected = output.measurements[failedPrefix + kind];
+      assert.deepEqual([rejected.status, rejected.value, rejected.reason],
+        ['unavailable', null, failure.reason === 'fixture-private-reason' ? 'INVALID_REPORT_FIELD' : failure.reason]);
+    }
+    assert.doesNotMatch(JSON.stringify(output), /fixture-private-reason|fe80::1|eth0/);
+    assert.deepEqual(parsed, before, 'projection must not change the selected report');
+  }
+});
+
+test('host evidence rejects invalid canonical Windows metadata before exporting status counts or window', async () => {
+  const source = normalizeHostObservation(await report('win32', T), T);
+  const cases = [
+    ['missing time', data => { delete data.measuredAt; }],
+    ['noncanonical time', data => { data.measuredAt = '2026-10-31T02:00:00Z'; }],
+    ['missing start', data => { delete data.windowStart; }],
+    ['missing end', data => { delete data.windowEnd; }],
+    ['wrong duration', data => { data.windowStart = evidenceStamp(T - 86400000 + 1); }],
+    ['window/time mismatch', data => { data.measuredAt = evidenceStamp(T + 1); }],
+    ['distant time', data => {
+      data.measuredAt = data.windowEnd = evidenceStamp(T + 30001);
+      data.windowStart = evidenceStamp(T + 30001 - 86400000);
+    }],
+    ['source spoof', data => { data.source = 'fixture-private-source'; }],
+    ['missing detection', data => { delete data.detection; }],
+    ['detection claim', data => { data.detection = true; }],
+    ['explicit null hours', data => { data.windowHours = null; }],
+    ['wrong hours', data => { data.windowHours = 12; }],
+    ['explicit null cap', data => { data.limitPerLog = null; }],
+    ['wrong cap', data => { data.limitPerLog = 4000; }],
+    ['unavailable parent with good logs', data => { data.status = 'unavailable'; }],
+    ['partial parent with good logs', data => { data.status = 'partial'; }],
+  ];
+  for (const [label, mutate] of cases) {
+    const parsed = structuredClone(source);
+    mutate(parsed.windowsEvents);
+    const before = structuredClone(parsed), output = buildClaireHostAggregateEvidence(parsed, evidenceStamp(T));
+    assert.equal(output.sourceStatus.windowsEvents.state, 'unavailable', label);
+    assert.equal(output.provenance.observedFeeds, 2, label);
+    assert.equal(output.provenance.coverage, 'partial', label);
+    assert.equal(output.windowsEventWindow, null, label);
+    for (const key of eventMetricKeys) {
+      assert.equal(output.measurements[key].value, null, label + '/' + key);
+      assert.equal(output.measurements[key].status, 'unavailable', label + '/' + key);
+    }
+    assert.doesNotMatch(JSON.stringify(output), /fixture-private-source/);
+    assert.deepEqual(parsed, before, label);
+  }
+});
+
+test('host evidence enforces the combined canonical log cap and preserves a valid sibling', async () => {
+  for (const log of ['system', 'application']) for (const row of [
+    { status: 'ok', warning: 2000, error: 1 },
+    { status: 'ok', warning: -1, error: 0 },
+    { status: 'ok', warning: 1.5, error: 0 },
+    { status: 'partial', reason: 'EVENT_LIMIT_EXCEEDED', warning: 1, error: null },
+  ]) {
+    const parsed = normalizeHostObservation(await report('win32', T), T);
+    parsed.windowsEvents[log] = row;
+    const output = buildClaireHostAggregateEvidence(parsed, evidenceStamp(T));
+    const badPrefix = log === 'system' ? 'windowsSystem' : 'windowsApplication';
+    const goodPrefix = log === 'system' ? 'windowsApplication' : 'windowsSystem';
+    assert.equal(output.sourceStatus.windowsEvents.state, 'partial');
+    assert.equal(output.sourceStatus.windowsEvents.reason, 'EVENT_RESPONSE_INVALID');
+    assert.equal(output.provenance.observedFeeds, 2);
+    for (const kind of ['Warnings', 'Errors']) {
+      assert.equal(output.measurements[badPrefix + kind].value, null);
+      assert.equal(output.measurements[badPrefix + kind].reason, 'INVALID_REPORT_FIELD');
+      assert.equal(output.measurements[goodPrefix + kind].status, 'observed');
+      assert.equal(output.measurements[goodPrefix + kind].reason, null);
+    }
+    assert.deepEqual(output.windowsEventWindow, { start: parsed.windowsEvents.windowStart, end: parsed.windowsEvents.windowEnd });
+  }
+  const atLimit = normalizeHostObservation(await report('win32', T), T);
+  atLimit.windowsEvents.system = { status: 'ok', warning: 1200, error: 800 };
+  const output = buildClaireHostAggregateEvidence(atLimit, evidenceStamp(T));
+  assert.equal(output.sourceStatus.windowsEvents.state, 'observed');
+  assert.equal(output.measurements.windowsSystemWarnings.value + output.measurements.windowsSystemErrors.value, 2000);
+});
+
+test('host evidence retains normalized Windows failure reasons without recreating missing evidence', async () => {
+  const raw = await report('win32', T);
+  raw.windowsEvents.status = 'unavailable';
+  const parsed = normalizeHostObservation(raw, T);
+  assert.equal(parsed.windowsEvents.reason, 'EVENT_RESPONSE_INVALID');
+  for (const field of ['detection', 'windowStart', 'windowEnd', 'system', 'application'])
+    assert.equal(Object.hasOwn(parsed.windowsEvents, field), false);
+  const output = buildClaireHostAggregateEvidence(parsed, evidenceStamp(T));
+  assert.deepEqual(output.sourceStatus.windowsEvents, { state: 'unavailable',
+    reason: 'EVENT_RESPONSE_INVALID', source: 'windows:Get-WinEvent(System+Application)',
+    measuredAt: evidenceStamp(T), freshness: 'recent' });
+  assert.equal(output.windowsEventWindow, null);
+  for (const key of eventMetricKeys) {
+    assert.equal(output.measurements[key].value, null);
+    assert.equal(output.measurements[key].reason, 'EVENT_RESPONSE_INVALID');
+  }
+  const malformed = await report('win32', T);
+  malformed.windowsEvents.system.warning = -1;
+  const partial = buildClaireHostAggregateEvidence(normalizeHostObservation(malformed, T), evidenceStamp(T));
+  assert.equal(partial.sourceStatus.windowsEvents.reason, 'EVENT_RESPONSE_INVALID');
+  assert.equal(partial.measurements.windowsApplicationWarnings.status, 'observed');
+});
+
+test('host evidence accepts canonical omissions while raw Windows metadata stays mandatory', async () => {
+  const raw = await report('win32', T);
+  const parsed = normalizeHostObservation(raw, T);
+  assert.equal(Object.hasOwn(parsed.windowsEvents, 'windowHours'), false);
+  assert.equal(Object.hasOwn(parsed.windowsEvents, 'limitPerLog'), false);
+  assert.equal(buildClaireHostAggregateEvidence(parsed, evidenceStamp(T)).measurements.windowsSystemWarnings.status, 'observed');
+  for (const field of ['windowHours', 'limitPerLog', 'detection']) {
+    const missing = structuredClone(raw); delete missing.windowsEvents[field];
+    assert.equal(normalizeHostObservation(missing, T).windowsEvents.status, 'unavailable', field);
+  }
+  for (const platform of ['darwin', 'linux']) {
+    const canonical = normalizeHostObservation(await report(platform, T), T);
+    assert.equal(Object.hasOwn(canonical.windowsEvents, 'detection'), false);
+    const evidence = buildClaireHostAggregateEvidence(canonical, evidenceStamp(T));
+    assert.equal(evidence.sourceStatus.windowsEvents.state, 'not_applicable');
+    assert.equal(evidence.windowsEventWindow, null);
+    for (const key of eventMetricKeys) {
+      assert.deepEqual([evidence.measurements[key].status, evidence.measurements[key].value,
+        evidence.measurements[key].reason], ['not_applicable', null, 'WINDOWS_ONLY']);
+    }
+    canonical.windowsEvents.detection = true;
+    assert.equal(buildClaireHostAggregateEvidence(canonical, evidenceStamp(T)).sourceStatus.windowsEvents.state, 'unavailable');
+  }
+});
+
+test('host evidence keeps valid historical Windows counts with their own freshness', async () => {
+  const parsed = normalizeHostObservation(await report('win32', T), T);
+  for (const [at, freshness] of [[T + 900_000, 'recent'], [T + 900_001, 'stale'], [T - 5000, 'recent'], [T - 5001, 'clock_skew']]) {
+    const output = buildClaireHostAggregateEvidence(parsed, evidenceStamp(at));
+    assert.equal(output.sourceStatus.windowsEvents.freshness, freshness);
+    assert.deepEqual([output.measurements.windowsSystemWarnings.status, output.measurements.windowsSystemWarnings.value,
+      output.measurements.windowsSystemWarnings.freshness, output.measurements.windowsSystemWarnings.reason], ['observed', 2, freshness, null]);
+    assert.deepEqual(output.windowsEventWindow, { start: parsed.windowsEvents.windowStart, end: parsed.windowsEvents.windowEnd });
+  }
+});
+
+test('host evidence revalidates canonical network and firewall before quality and count projection', async () => {
+  for (const [label, feed, field, mutate, expected] of [
+    ['missing firewall time', 'firewall', 'firewallBackends', value => { delete value.firewall.measuredAt; }, 'unavailable'],
+    ['duplicate firewall profile', 'firewall', 'firewallBackends', value => { value.firewall.profiles.push({ ...value.firewall.profiles[0] }); }, 'unavailable'],
+    ['invalid network part time', 'network', 'networkInterfaces', value => { value.network.parts.interfaces.measuredAt = 'fixture-invalid-time'; }, 'partial'],
+    ['legacy network count limit', 'network', 'networkInterfaces', value => {
+      delete value.network.parts;
+      value.network.interfaces = Array.from({ length: 33 }, () => structuredClone(value.network.interfaces[0]));
+    }, 'unavailable'],
+  ]) {
+    const parsed = normalizeHostObservation(await report('win32', T), T);
+    mutate(parsed);
+    const before = structuredClone(parsed), output = buildClaireHostAggregateEvidence(parsed, evidenceStamp(T));
+    assert.equal(output.sourceStatus[feed].state, expected, label);
+    assert.equal(output.measurements[field].status, 'unavailable', label);
+    assert.equal(output.measurements[field].value, null, label);
+    assert.equal(output.provenance.observedFeeds, 2, label);
+    assert.equal(output.provenance.coverage, 'partial', label);
+    if (expected === 'partial') assert.deepEqual([output.measurements.dnsServers.status, output.measurements.dnsServers.value], ['observed', 1]);
+    assert.deepEqual(parsed, before, label);
+    assert.doesNotMatch(JSON.stringify(output), /fixture-invalid-time|fe80::1|eth0/);
+  }
+});
+
+test('host evidence preserves Linux legacy missing failure details without loosening raw arrays', async () => {
+  for (const status of ['partial', 'unavailable']) {
+    const raw = await report('linux', T);
+    delete raw.firewall.failures;
+    if (status === 'partial') Object.assign(raw.firewall, { status, reason: 'OTHER_BACKEND_UNVERIFIED',
+      backends: [{ backend: 'linux:ufw(status)', state: 'disabled' }] });
+    const parsed = normalizeHostObservation(raw, T);
+    assert.equal(parsed.firewall.status, status);
+    assert.deepEqual(parsed.firewall.failures, []);
+    const output = buildClaireHostAggregateEvidence(parsed, evidenceStamp(T));
+    assert.equal(output.sourceStatus.firewall.state, status);
+    assert.equal(output.measurements.firewallBackends.status, status);
+    assert.equal(output.measurements.firewallBackends.value, status === 'partial' ? 1 : null);
+    assert.equal(output.sourceStatus.firewall.reason, parsed.firewall.reason);
+    raw.firewall.failures = [];
+    const invalidRaw = normalizeHostObservation(raw, T);
+    assert.equal(invalidRaw.firewall.status, 'unavailable');
+    assert.equal(invalidRaw.firewall.reason, 'INVALID_REPORT_FIELD');
+  }
 });
