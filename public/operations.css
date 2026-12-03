@@ -38,7 +38,9 @@ a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,te
 .hero h1 { font-size:clamp(28px,3vw,40px); font-weight:700; line-height:1.25; letter-spacing:-.02em; margin:10px 0 12px }
 .hero .lead { max-width:690px; font-size:14px; color:var(--muted); line-height:1.8; margin:0 }
 .hero-actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:10px; flex:0 1 22rem; width:min(22rem, 100%); max-width:100%; min-width:0; }
-#ops-state { display:block; align-self:stretch; width:100%; max-width:100%; overflow-wrap:anywhere; text-align:right; }
+.ops-feedback { width:100%; text-align:right }
+#ops-export-status,#ops-state { display:block; width:100%; overflow-wrap:anywhere }
+#ops-export-status:not(:empty) { margin-top:4px }
 button.primary, button.secondary, button.danger, .export-button {
   background:transparent; color:var(--ink); border:1px solid var(--line-light); border-radius:4px;
   padding:10px 14px; font-size:12px; font-weight:650; min-height:38px;
@@ -51,8 +53,10 @@ button.secondary:hover,.export-button:hover { border-color:var(--mint); backgrou
 button.danger { border-color:#68484b; color:#efb5b5 }
 button.danger:hover { background:#4c292d }
 .micro { font:11px var(--mono); color:var(--quiet) }
-.evidence-note { margin:18px 0 0; font:12px var(--mono); color:var(--quiet); display:flex; flex-wrap:wrap; gap:6px 18px }
-.evidence-note strong { color:var(--muted); font-weight:500 }
+.evidence-note { margin:18px 0 0; display:flex; flex-wrap:wrap; gap:8px 32px; font:12px/1.6 var(--font); color:var(--quiet) }
+.evidence-note > div { min-width:0; display:flex; align-items:baseline; gap:8px }
+.evidence-note dt { flex:none }
+.evidence-note dd { margin:0; color:var(--muted); font-family:var(--mono); overflow-wrap:anywhere }
 .dash-metrics { margin-top:22px; display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); border-block:1px solid var(--line) }
 .metric { position:relative; min-width:0; display:grid; grid-row:span 4; grid-template-rows:subgrid; align-content:start; padding:16px 20px }
 .metric + .metric { border-inline-start:1px solid var(--line) }
@@ -163,7 +167,7 @@ textarea { min-height:95px; resize:vertical }
   .hero { flex-direction:column }
   .hero > div:first-child { flex:1 1 auto; width:100% }
   .hero-actions { justify-content:flex-start; flex:0 1 auto; width:100%; max-width:36rem }
-  #ops-state { text-align:left }
+  .ops-feedback { text-align:left }
   .topbar { flex-wrap:wrap; gap:0 16px; padding-block:6px 0 }
   .brand { order:1 }
   .topmeta { order:2 }
@@ -172,6 +176,8 @@ textarea { min-height:95px; resize:vertical }
   .analysis-grid,.lower-grid { grid-template-columns:1fr }
 }
 @media(max-width:730px) {
+  .evidence-note { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:5px 12px }
+  .evidence-note > div { display:grid; grid-column:1 / -1; grid-template-columns:subgrid }
   .layout { padding:28px 16px 56px }
   .topbar { padding-inline:16px }
   .brand-subtitle { display:none }

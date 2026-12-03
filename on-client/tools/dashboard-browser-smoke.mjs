@@ -221,7 +221,7 @@ async function main() {
     assert.equal(narrow.viewport, 320);
     assert.equal(narrow.cards, 4);
     assert.ok(narrow.width <= narrow.viewport + 4, '320px overflow: ' + JSON.stringify(narrow));
-    await evaluate("document.getElementById('event-filter').value='all';document.getElementById('event-filter').dispatchEvent(new Event('change'))");
+    await evaluate("document.getElementById('event-filter').value='all';document.getElementById('event-filter').dispatchEvent(new Event('change'));document.querySelector('.measurement-log details').open=true");
     for (const width of [320, 390, 768, 1280, 1440]) {
       await cmd('Emulation.setDeviceMetricsOverride', { width, height:900, deviceScaleFactor:1, mobile:false });
       await sleep(200);
@@ -253,6 +253,7 @@ async function main() {
       assert.equal(records.label, '요약');
       assert.equal(records.visible, records.width < 640, `${width}px show field labels only in compact records`);
       assert.ok(records.summary.length > 0);
+      await observed("[...document.querySelectorAll('.record-table')].every(region => region.tabIndex === -1)", 'fitting records have no extra tab stop');
       const axis = await evaluate(`(() => {
         const plot = document.getElementById('resource-chart');
         const label = plot.querySelector('text');
@@ -267,6 +268,17 @@ async function main() {
       assert.ok(axis.labelSize >= 11, `${width}px axis lettering is too small: ${JSON.stringify(axis)}`);
       assert.ok(axis.plotHeight >= axis.height - 40, `${width}px plot must use its chart height: ${JSON.stringify(axis)}`);
     }
+
+    // An enlarged table can still be read with arrow keys. Removing that
+    // overflow must remove its keyboard stop even if the panel width is unchanged.
+    await evaluate("document.querySelector('.event-table table').style.minWidth='2000px'");
+    await observed("document.querySelector('.event-table').tabIndex === 0", 'overflowing records enter the tab order');
+    await evaluate("document.querySelector('.event-table').focus()");
+    await cmd('Input.dispatchKeyEvent', { type:'rawKeyDown', key:'ArrowRight', code:'ArrowRight', windowsVirtualKeyCode:39, nativeVirtualKeyCode:39 });
+    await cmd('Input.dispatchKeyEvent', { type:'keyUp', key:'ArrowRight', code:'ArrowRight', windowsVirtualKeyCode:39, nativeVirtualKeyCode:39 });
+    await observed("document.querySelector('.event-table').scrollLeft > 0", 'keyboard scrolls an oversized record table');
+    await evaluate("document.querySelector('.event-table table').style.removeProperty('min-width')");
+    await observed("document.querySelector('.event-table').tabIndex === -1", 'reflowed records leave the tab order');
 
     // Native Tab focus scrolling must keep up with rapid keyboard navigation.
     // Check the next painted frame, not a timeout long enough to hide smooth-scroll lag.
@@ -436,6 +448,24 @@ async function main() {
     assert.equal(await evaluate('document.activeElement.id'), 'refresh');
     // Keep access requests single-flight without removing the focused button.
     // A delayed verdict must preserve a user's subsequent focus choice.
+    await cmd('Emulation.setDeviceMetricsOverride', { width: 320, height: 568, deviceScaleFactor: 1, mobile: false });
+    await evaluate("document.getElementById('tab-records').click()");
+    const filtersFit = await evaluate(`(() => {
+      const app = document.getElementById('student-filter-app');
+      const original = app.value;
+      const longest = new Option('x'.repeat(80));
+      app.add(longest);
+      app.value = longest.value;
+      const fits = document.documentElement.scrollWidth === innerWidth &&
+        [...document.querySelectorAll('#student-events select')].every(select => {
+          const bounds = select.getBoundingClientRect();
+          return bounds.left >= 0 && bounds.right <= innerWidth && bounds.height >= 44;
+        });
+      longest.remove();
+      app.value = original;
+      return fits;
+    })()`);
+    assert.ok(filtersFit, 'valid 80-character app IDs keep every record filter usable on mobile');
     await evaluate(`(() => {
       window.__qaFetch = window.fetch;
       window.__qaAccessCalls = 0;
@@ -451,10 +481,19 @@ async function main() {
     await observed("document.getElementById('access-result').dataset.decision === 'pending'", 'access pending');
     assert.equal(await evaluate('window.__qaAccessCalls'), 1, 'pending access must not send duplicate requests');
     assert.equal(await evaluate("document.activeElement === document.querySelector('#apps .app-button')"), true, 'pending access retains its keyboard target');
+    assert.ok(await evaluate(`(() => {
+      const marker = document.activeElement.querySelector('#app-outcome');
+      const bounds = marker?.getBoundingClientRect();
+      return marker?.textContent === '요청 중' && bounds.top >= 0 && bounds.bottom <= innerHeight;
+    })()`), 'the initiating button shows progress within the viewport');
     await evaluate("document.getElementById('refresh').focus();window.__qaReleaseAccess()");
     await observed("document.getElementById('access-result').dataset.decision === 'allow'", 'demo access allowed');
     assert.equal(await evaluate('document.activeElement.id'), 'refresh', 'delayed access must not steal focus');
+    assert.equal(await evaluate("document.querySelector('[data-app-id=library] #app-outcome')?.textContent"), '허용');
     await evaluate("window.fetch=window.__qaFetch;delete window.__qaFetch;delete window.__qaReleaseAccess;delete window.__qaAccessCalls");
+    await evaluate("document.querySelector('[data-app-id=repository]').click()");
+    await observed("document.querySelector('[data-app-id=repository] #app-outcome')?.textContent === '차단'", 'denial appears on the requested app');
+    assert.equal(await evaluate("document.querySelectorAll('#apps #app-outcome').length"), 1);
     // One common connection failure names all affected resources once.
     await evaluate(`(() => {
       window.__qaFetch = window.fetch;

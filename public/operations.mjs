@@ -195,12 +195,16 @@ export function initOperations({getToken=()=>null,getDeviceProof=()=>null,reques
   const table=byId('evidence-body');
   const count=byId('table-count');
   const exportButton=byId('ops-export');
+  const exportStatus=byId('ops-export-status');
   const scroller = byId('evidence-scroll');
-  scroller.addEventListener('focus', () => {
-    if (scroller.matches(':focus-visible')) {
-      scroller.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
-    }
-  });
+  const reset = byId('ops-reset');
+  for (const control of [stage, kind, outcome, reset, scroller]) {
+    control.addEventListener('focus', () => {
+      if (control.matches(':focus-visible')) {
+        control.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+      }
+    });
+  }
   if (typeof ResizeObserver === 'function') {
     const observer = new ResizeObserver(() => {
       const scrolls = scroller.scrollHeight > scroller.clientHeight || scroller.scrollWidth > scroller.clientWidth;
@@ -272,7 +276,9 @@ export function initOperations({getToken=()=>null,getDeviceProof=()=>null,reques
     byId('metric-attacks').textContent=String(x.verdict.attackTypesVerified);
     byId('ops-target').textContent=x.target||'미확인';
     byId('ops-commit').textContent=x.deployCommit?.slice(0,12)||'미확인';
-    byId('ops-time').textContent=fmtTime(x.records.map(r=>r.checkedAt).filter(Boolean).sort().at(-1));
+    const latestHTTP = x.records.filter(record => record.httpStatus != null && record.checkedAt)
+      .sort((a, b) => Date.parse(b.checkedAt) - Date.parse(a.checkedAt))[0];
+    byId('ops-time').textContent=fmtTime(latestHTTP?.checkedAt);
     byId('ops-rules').replaceChildren(...x.policy.rules.map(k=>$('span','chip',k)));
     byId('ops-detection').textContent=x.detection.condition;
     byId('ops-revocation').textContent=x.revocation.executed===true?'회수 집행 증거 필요':'실제 집행 미검증';
@@ -399,17 +405,17 @@ export function initOperations({getToken=()=>null,getDeviceProof=()=>null,reques
       url=URL.createObjectURL(new Blob([data],{type:'application/json'}));
       link=$('a');link.href=url;link.download='aleph-operations-redacted.json';
       doc.body.append(link);link.click();
-      byId('ops-state').textContent='JSON 저장을 요청했습니다. 브라우저 다운로드 결과를 확인하세요. 관측 기록은 유지됩니다.';
-      byId('ops-state').classList.remove('status-failed');
+      exportStatus.textContent='JSON 저장을 요청했습니다. 브라우저 다운로드 결과를 확인하세요.';
+      exportStatus.classList.remove('status-failed');
     }catch{
-      byId('ops-state').textContent='JSON 저장 확인 불가 · 브라우저 파일 저장 권한을 확인하고 직접 다시 시도하세요. 관측 기록은 유지됩니다.';
-      byId('ops-state').classList.add('status-failed');
+      exportStatus.textContent='JSON 저장 확인 불가 · 브라우저 파일 저장 권한을 확인하고 다시 시도하세요.';
+      exportStatus.classList.add('status-failed');
     }finally{
       try{link?.remove();}catch{}
       if(url)setTimeout(()=>{try{URL.revokeObjectURL(url);}catch{}},5000);
     }
   });
-  byId('ops-reset').addEventListener('click',()=>{stage.value='all';kind.value='all';outcome.value='all';applyFilters();});
+  reset.addEventListener('click',()=>{stage.value='all';kind.value='all';outcome.value='all';applyFilters();});
   window.addEventListener('aleph:session',()=>scheduleRefresh());
   // Cancellation must work in either capture or registration order. A
   // listener that announced a session change earlier can only queue work.

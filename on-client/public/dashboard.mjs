@@ -413,7 +413,7 @@ function renderChart() {
   set('last-sample', verified.length ? dateText(new Date(verified.at(-1).time).toISOString()) : '없음');
   if (!trend) {
     set('trend-headline', '표본 대기');
-    set('trend-copy', 'CPU와 메모리 각각 유효 표본 2개 이상이 있어야 비교할 수 있습니다. 측정 실패와 미측정 구간은 0%로 채우지 않습니다.');
+    set('trend-copy', '같은 연속 구간에서 CPU와 메모리가 함께 측정된 표본이 두 개 쌓이면 변화량을 표시합니다.');
     return;
   }
   const signed = n => (n > 0 ? '+' : '') + n.toFixed(1);
@@ -745,13 +745,27 @@ $('stop').addEventListener('click', () => {
   if (observing || busy) stopObserving();
 });
 $('sample-once').addEventListener('click', () => {
-  if (!observing && !busy) { generation += 1; void measureOnce(); }
+  if (observing || busy) return;
+  generation += 1;
+  set('page-notice', 'CPU·메모리·디스크 측정 중입니다. 결과가 도착하면 측정값과 시각이 갱신됩니다.');
+  void measureOnce();
 });
 $('refresh-security').addEventListener('click', () => {
   if (!securityPending.identity && !securityPending.events) void refreshSecurity();
 });
 $('event-filter').addEventListener('change', redrawEvents);
 $('export-measurements').addEventListener('click', downloadMeasurements);
+// Compact rows often fit without scrolling. Reserve a keyboard stop for tables
+// whose container actually overflows, including after resizing or opening details.
+if (typeof ResizeObserver === 'function') {
+  for (const region of document.querySelectorAll('.record-table')) {
+    const observer = new ResizeObserver(() => {
+      region.tabIndex = region.scrollWidth > region.clientWidth || region.scrollHeight > region.clientHeight ? 0 : -1;
+    });
+    observer.observe(region);
+    observer.observe(region.querySelector('table'));
+  }
+}
 window.addEventListener('resize', renderChart);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {

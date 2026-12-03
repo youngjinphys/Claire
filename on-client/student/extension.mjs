@@ -1361,7 +1361,7 @@ export function createStudentView() {
       const accessLabel = (access) => stateWithCode(ACCESS_STATES, access, false);
 
       const filters = document.createElement('div');
-      filters.className = 'row';
+      filters.className = 'event-filters';
       const count = document.createElement('p');
       count.className = 'muted';
       count.setAttribute('role', 'status');
@@ -1370,7 +1370,7 @@ export function createStudentView() {
 
       const createFilter = (title, values, describe, idSuffix, filterName) => {
         const label = document.createElement('label');
-        label.textContent = title + ': ';
+        label.textContent = title;
         const select = document.createElement('select');
         select.id = 'student-filter-' + idSuffix;
         select.name = filterName;
@@ -1473,12 +1473,12 @@ export function createStudentView() {
           const row = document.createElement('li');
           row.className = 'event';
           row.setAttribute('data-student-event-id', eventId);
+          appendHeading(row, 'h3', safeText(event?.summary, '요약 없음', 2000));
           const fields = createKeyValueList();
           appendField(fields, '사건 ID', eventId);
           appendField(fields, '시각', formatDateText(event?.at));
           appendField(fields, '기록 종류', kindLabel(event?.kind));
           appendField(fields, '업무 앱', appLabel(event?.appId));
-          appendField(fields, '요약', safeText(event?.summary, '요약 없음', 2000));
           const button = document.createElement('button');
           button.type = 'button';
           button.className = 'btn';

@@ -157,7 +157,12 @@ main:focus { outline: none; }
 .btn[aria-disabled="true"]:hover { border-color: var(--border); color: var(--text); }
 
 .app-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-.app-button { width: 100%; text-align: left; }
+.app-button { width: 100%; display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 2px 10px; text-align: left; }
+.app-button[aria-disabled="true"]:has(#app-outcome) { opacity: 1; cursor: progress; }
+#app-outcome { margin-inline-start: auto; font-size: .875rem; font-weight: 600; color: var(--muted); }
+#app-outcome[data-decision="allow"] { color: var(--allow); }
+#app-outcome[data-decision="deny"] { color: var(--deny); }
+#app-outcome[data-decision="challenge"] { color: var(--challenge); }
 
 /* 상태 표시 */
 .state { margin: 0; padding: 10px 12px; border-radius: var(--radius); font-size: 0.9rem; }
@@ -174,6 +179,12 @@ main:focus { outline: none; }
 
 /* 기록 */
 .records { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.event-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); gap: 8px 16px; max-width: 46rem; }
+.event-filters label { display: grid; gap: 4px; min-width: 0; color: var(--muted); font-size: .875rem; }
+/* Selected text in WebKit can overflow the native control even when its box fits. */
+.event-filters select { contain: paint; }
+.event-filters select { min-width: 0; width: 100%; min-height: 44px; padding-inline: 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); color: var(--text); font: inherit; }
+#student-events .event > .kv { margin: 8px 0 12px; }
 .event { border-top: 1px solid var(--border); padding-block: 16px 4px; }
 .event-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .event-head h3 { margin-right: 6px; }

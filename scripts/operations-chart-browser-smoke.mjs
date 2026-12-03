@@ -209,13 +209,26 @@ async function main(){
         },{signal:(window.__qaTabListener=new AbortController()).signal});
         return targets.length;
       })()`);
+      const tab={key:'Tab',code:'Tab',windowsVirtualKeyCode:9,nativeVirtualKeyCode:9};
       for(let index=0;index<stops;index++){
-        const tab={key:'Tab',code:'Tab',windowsVirtualKeyCode:9,nativeVirtualKeyCode:9};
         await cmd('Input.dispatchKeyEvent',{type:'rawKeyDown',...tab});
         await cmd('Input.dispatchKeyEvent',{type:'keyUp',...tab});
         const frame=await evaluate('window.__qaTabFrame');
         assert.equal(frame?.index,index,`${width}px native tab order at stop ${index+1}`);
         assert.ok(frame.visible,`${width}px focus outside the first frame: ${frame.label}`);
+        tabFrames++;
+      }
+      // Returning from the vault crosses the scrollable ledger before the filters.
+      await cmd('Input.dispatchKeyEvent',{type:'rawKeyDown',...tab});
+      await cmd('Input.dispatchKeyEvent',{type:'keyUp',...tab});
+      const vaultFrame=await evaluate('window.__qaTabFrame');
+      assert.ok(['pwa-install','email'].includes(vaultFrame.label),`${width}px reached the vault`);
+      for (const id of ['evidence-scroll','ops-reset','filter-state','filter-kind','filter-stage']) {
+        await cmd('Input.dispatchKeyEvent',{type:'rawKeyDown',...tab,modifiers:8});
+        await cmd('Input.dispatchKeyEvent',{type:'keyUp',...tab,modifiers:8});
+        const frame=await evaluate('window.__qaTabFrame');
+        assert.equal(frame.label,id,`${width}px reverse Tab target`);
+        assert.ok(frame.visible,`${width}px reverse Tab clipped ${id}`);
         tabFrames++;
       }
       await evaluate('window.__qaTabListener.abort()');
@@ -414,6 +427,8 @@ async function main(){
           URL.createObjectURL=make; HTMLAnchorElement.prototype.click=click;
         }
       })()`),null,'export still uses the last valid snapshot');
+      assert.match(await evaluate("document.getElementById('ops-state').textContent"),/조회 실패.*마지막으로 받은 기록/u);
+      assert.match(await evaluate("document.getElementById('ops-export-status').textContent"),/JSON 저장을 요청/u);
       current=initial;
       await evaluate("document.getElementById('ops-refresh').click()");
       await observed("document.querySelector('#ops-state').textContent.includes('실측 관측 완료') && document.querySelector('#metric-observed').textContent==='0'",'successful retry');

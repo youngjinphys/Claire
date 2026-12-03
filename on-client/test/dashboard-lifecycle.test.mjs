@@ -57,12 +57,27 @@ function result(now=Date.now()){
 }
 test('one-shot/start race cannot strand busy=true',async(t)=>{
   const b=await browser();t.after(()=>b.window.handlers.get('pagehide')?.({persisted:false}));b.get('sample-once').click();
+  assert.match(b.get('page-notice').textContent, /측정 중/);
   assert.equal(b.get('start').getAttribute('aria-disabled'),'true','start must be disabled while a one-shot owns the request');
   b.get('start').click(); b.get('sample-once').click();
   assert.equal(b.requests.length,1,'unavailable controls cannot duplicate the in-flight measurement');
   b.requests[0](result());await flush();
   assert.equal(b.get('sample-once').getAttribute('aria-disabled'),'false');
   b.get('start').click();assert.equal(b.requests.length,2);
+});
+test('one-shot retry announces the pending read beside the previous sensor values', async t => {
+  const b = await browser();
+  t.after(() => b.window.handlers.get('pagehide')?.({ persisted: false }));
+  b.get('sample-once').click();
+  b.requests[0](result()); await flush();
+  const lastValue = b.get('cpu-value').textContent;
+  assert.match(b.get('page-notice').textContent, /PC 실측/);
+  b.get('sample-once').click();
+  assert.match(b.get('page-notice').textContent, /측정 중/);
+  assert.equal(b.get('cpu-value').textContent, lastValue);
+  b.get('stop').click();
+  b.requests[1](result()); await flush();
+  assert.match(b.get('page-notice').textContent, /관측이 중지/);
 });
 test('restarting with the same cached PC response announces reuse without counting a new sample', async t => {
   const b = await browser();

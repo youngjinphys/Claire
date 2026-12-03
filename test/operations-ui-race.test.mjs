@@ -360,6 +360,23 @@ test('only v1 public fields and scalar leaf values can enter the JSON download',
   assert.deepEqual(JSON.parse(await downloaded.text()),received);
 });
 
+test('last HTTP confirmation uses the newest response instant and excludes unanswered attempts',async t=>{
+  const x=await setup(t);
+  const newer='2026-01-15T00:30:00Z';
+  const timedOut={id:PROBES[2].id,outcome:'inconclusive',httpStatus:null,checkedAt:'2026-01-15T09:01:00Z'};
+  x.requests[0].resolve(response(operationsSnapshot([
+    {id:PROBES[0].id,outcome:'verified',httpStatus:200,checkedAt:'2026-01-15T05:00:00+09:00'},
+    {id:PROBES[1].id,outcome:'failed',httpStatus:503,checkedAt:newer},
+    timedOut,
+  ])));
+  await until(()=>x.node('metric-observed').textContent==='2');
+  assert.equal(x.node('ops-time').textContent,new Date(newer).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',hour12:false}));
+  x.refresh();await x.runTasks();
+  x.requests[1].resolve(response(operationsSnapshot([timedOut])));
+  await until(()=>x.node('metric-observed').textContent==='0');
+  assert.equal(x.node('ops-time').textContent,'미기록');
+});
+
 test('an older success cannot erase a newer failure',async t=>{
   const x=await setup(t);
   x.requests[0].resolve(response(snapshot('https://previous.example.test',1)));
@@ -403,8 +420,9 @@ for(const failure of ['url','click'])test(`operations export ${failure} failure 
   const make=x.doc.createElement;
   x.doc.createElement=tag=>{const el=make(tag);if(tag==='a'&&failure==='click')el.click=()=>{throw Error('private click failure');};return el;};
   x.node('ops-export').dispatchEvent(new Event('click'));
-  assert.match(x.node('ops-state').textContent,/JSON 저장 확인 불가/u);
-  assert.doesNotMatch(x.node('ops-state').textContent,/private/u);
+  assert.match(x.node('ops-export-status').textContent,/JSON 저장 확인 불가/u);
+  assert.doesNotMatch(x.node('ops-export-status').textContent,/private/u);
+  assert.match(x.node('ops-state').textContent,/실측 관측 완료/u);
   assert.equal(x.doc.body.children.length,0);
   assert.equal(x.node('ops-target').textContent,'https://export.example.test');
   assert.equal(x.node('ops-export').disabled,false);
@@ -429,8 +447,8 @@ test('operations export reports a download request and releases its object URL a
   x.node('ops-export').dispatchEvent(new Event('click'));
   assert.equal(clicked,true);
   assert.equal(x.doc.body.children.length,0);
-  assert.match(x.node('ops-state').textContent,/저장을 요청했습니다/u);
-  assert.doesNotMatch(x.node('ops-state').textContent,/저장 완료/u);
+  assert.match(x.node('ops-export-status').textContent,/저장을 요청했습니다/u);
+  assert.doesNotMatch(x.node('ops-export-status').textContent,/저장 완료/u);
   assert.equal(revoked,false);cleanup();assert.equal(revoked,true);
 });
 

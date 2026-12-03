@@ -932,7 +932,7 @@ function renderApps() {
             testid: `app-access-${app.id}`,
             'data-app-id': app.id,
             text: `${app.name || app.id} 접속 요청`,
-            onclick: () => requestAccess(app.id, app.name || app.id),
+            onclick: (event) => requestAccess(app.id, app.name || app.id, event.currentTarget),
           }),
         ]),
       ),
@@ -940,7 +940,7 @@ function renderApps() {
   );
 }
 
-async function requestAccess(appId, appName) {
+async function requestAccess(appId, appName, button) {
   if (accessController) return;
   const gen = generation;
   const buttons = document.querySelectorAll('#apps .app-button');
@@ -948,7 +948,7 @@ async function requestAccess(appId, appName) {
   const controller = new AbortController();
   accessController = controller;
   state.access = { status: 'loading', appId, appName };
-  renderAccess();
+  renderAccess(button);
   renderStudent('decision');
 
   try {
@@ -958,7 +958,7 @@ async function requestAccess(appId, appName) {
     if (state.access.meta && state.access.meta.checkedAt) state.checkedAt = state.access.meta.checkedAt;
     trackError('access', state.access);
     renderMode();
-    renderAccess();
+    renderAccess(button);
     renderStudent('decision');
   } finally {
     if (accessController === controller) accessController = null;
@@ -966,30 +966,38 @@ async function requestAccess(appId, appName) {
   }
 }
 
-function renderAccess() {
+function renderAccess(button) {
   const target = $('access-result');
   const access = state.access;
+  function setDecision(decision, label) {
+    target.dataset.decision = decision;
+    $('app-outcome')?.remove();
+    if (button) button.append(el('span', {
+      id: 'app-outcome', 'data-decision': decision, 'aria-hidden': 'true', text: label,
+    }));
+  }
   if (access.status === 'idle') {
-    target.dataset.decision = 'none';
+    setDecision('none');
     return setChildren(target, el('p', { className: 'muted', text: '아직 요청한 앱이 없습니다.' }));
   }
   if (access.status === 'loading') {
-    target.dataset.decision = 'pending';
+    setDecision('pending', '요청 중');
     return setChildren(target, stateBox('loading', `${access.appName} 접속 판정 요청 중…`));
   }
   if (access.status === 'error') {
     const unverified = isUnverified(access);
-    target.dataset.decision = unverified ? 'unverified' : 'request-failed';
+    const label = unverified ? '확인 불가' : '판정 요청 실패';
+    setDecision(unverified ? 'unverified' : 'request-failed', label);
     return setChildren(
       target,
-      el('p', { className: 'decision decision-failed' }, [el('strong', { text: unverified ? '확인 불가' : '판정 요청 실패' }), ` · ${access.appName}`]),
+      el('p', { className: 'decision decision-failed' }, [el('strong', { text: label }), ` · ${access.appName}`]),
       el('p', { text: access.error.message }),
       el('p', { className: 'muted', text: '요청 실패·확인 불가는 차단·허용 판정이 아닙니다. 필요하면 직접 다시 요청하세요.' }),
     );
   }
   const data = access.data;
   const info = DECISIONS[data.decision];
-  target.dataset.decision = data.decision;
+  setDecision(data.decision, info.label);
   setChildren(
     target,
     el('p', { className: `decision decision-${data.decision}` }, [el('strong', { text: info.label }), ` · ${access.appName}`]),

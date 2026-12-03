@@ -38,14 +38,17 @@
           <div class="hero-actions">
             <button id="ops-refresh" class="primary" type="button">API 증적 갱신</button>
             <button id="ops-export" class="secondary" type="button" disabled>가린 JSON 내려받기</button>
-            <span class="micro" id="ops-state" role="status" aria-live="polite">API 관측 전 · 통과 미판정</span>
+            <div class="ops-feedback">
+              <span class="micro" id="ops-state" role="status" aria-live="polite">API 관측 전 · 통과 미판정</span>
+              <span class="micro" id="ops-export-status" role="status"></span>
+            </div>
           </div>
         </div>
-        <div class="evidence-note" aria-live="polite">
-          <span>검사 대상 <strong id="ops-target">미확인</strong></span>
-          <span>배포 커밋 <strong id="ops-commit">미확인</strong></span>
-          <span>마지막 HTTP 확인 <strong id="ops-time">미기록</strong></span>
-        </div>
+        <dl class="evidence-note" aria-label="관측 출처" aria-live="polite">
+          <div><dt>검사 대상</dt><dd id="ops-target">미확인</dd></div>
+          <div><dt>배포 커밋</dt><dd id="ops-commit">미확인</dd></div>
+          <div><dt>마지막 HTTP 확인</dt><dd id="ops-time">미기록</dd></div>
+        </dl>
         <div class="dash-metrics" role="group" aria-label="증적 요약">
           <div class="metric">
             <div class="metric-head"><span class="metric-label">관측된 HTTP 요청</span></div>
