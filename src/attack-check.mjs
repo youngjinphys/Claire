@@ -1,5 +1,6 @@
 import { URL } from 'node:url';
 import { probeResponse, readBoundedJson, readBoundedText } from './probe-response-lifetime.mjs';
+import { hasNoStore } from './cache-control.mjs';
 
 // The student changes this check as each stage adds an attack to the same app.
 // Never return tokens, private keys, real names, or note bodies.
@@ -22,7 +23,7 @@ const applicationBearer401 = (response, body) => response.status === 401
   && body && typeof body === 'object' && !Array.isArray(body)
   && body.error === 'UNAUTHORIZED'
   && (response.headers.get('www-authenticate') || '').trim() === 'Bearer'
-  && /\bno-store\b/iu.test(response.headers.get('cache-control') || '')
+  && hasNoStore(response.headers.get('cache-control'))
   && /^application\/json\b/iu.test(response.headers.get('content-type') || '');
 
 
@@ -98,36 +99,36 @@ export async function runAttackChecks(config, { fetchImpl = globalThis.fetch, pr
     const staticResponse = await fetch(new URL('/data.json', app), {
       redirect: 'error',
     });
-    const staticCache = staticResponse.headers.get('cache-control') || '';
+    const staticNoStore = hasNoStore(staticResponse.headers.get('cache-control'));
     const staticData = staticResponse.ok ? await safeJson(staticResponse) : null;
     const staticEmpty = Array.isArray(staticData?.notes) && staticData.notes.length === 0
-      && !Object.hasOwn(staticData, 'sampleMarker') && /\bno-store\b/iu.test(staticCache);
+      && !Object.hasOwn(staticData, 'sampleMarker') && staticNoStore;
 
     const identityResponse = await fetch(new URL('/aleph.json', app), {
       redirect: 'error',
     });
-    const identityCache = identityResponse.headers.get('cache-control') || '';
+    const identityNoStore = hasNoStore(identityResponse.headers.get('cache-control'));
     const identityData = identityResponse.ok ? await safeJson(identityResponse) : null;
     const identityClean = identityData?.step === 2
-      && !Object.hasOwn(identityData, 'sampleMarker') && /\bno-store\b/iu.test(identityCache);
+      && !Object.hasOwn(identityData, 'sampleMarker') && identityNoStore;
 
     const apiResponse = await fetch(new URL('/api/notes', app), {
       redirect: 'error',
     });
-    const apiCache = apiResponse.headers.get('cache-control') || '';
+    const apiNoStore = hasNoStore(apiResponse.headers.get('cache-control'));
     const apiData = apiResponse.ok ? await safeJson(apiResponse) : null;
     const apiCount = Array.isArray(apiData?.notes) ? apiData.notes.length : null;
 
     return [
       { attackId: 'static_note_copy_removed', expected: '정적 /data.json은 메모·1단계 표시 없이 notes=[]이고 no-store',
         observed: httpObserved(staticResponse, staticEmpty ? '정적 /data.json은 notes=[]·표시 없음·Cache-Control=no-store'
-          : `정적 /data.json 검증 실패 (HTTP ${staticResponse.status}, Cache-Control=${staticCache || '없음'})`) },
+          : `정적 /data.json 검증 실패 (HTTP ${staticResponse.status}, Cache-Control=${staticNoStore ? 'no-store' : '저장 금지 미확인'})`) },
       { attackId: 'step1_marker_removed', expected: '2단계 /aleph.json은 1단계 표시 없이 no-store',
         observed: httpObserved(identityResponse, identityClean ? '2단계 /aleph.json은 표시 없음·Cache-Control=no-store'
-          : `/aleph.json 검증 실패 (HTTP ${identityResponse.status}, Cache-Control=${identityCache || '없음'})`) },
+          : `/aleph.json 검증 실패 (HTTP ${identityResponse.status}, Cache-Control=${identityNoStore ? 'no-store' : '저장 금지 미확인'})`) },
       { attackId: 'public_notes_api_remains', expected: '비로그인 /api/notes는 4건을 반환하고 no-store이며 공개 주소 약점이 남음',
         observed: httpObserved(apiResponse, apiCount === null ? `공개 API가 자료 목록을 반환하지 않음 (HTTP ${apiResponse.status})`
-          : `비로그인 /api/notes가 ${apiCount}건 반환·Cache-Control=${/\bno-store\b/iu.test(apiCache) ? 'no-store' : (apiCache || '없음')}·공개 주소 유지`) },
+          : `비로그인 /api/notes가 ${apiCount}건 반환·Cache-Control=${apiNoStore ? 'no-store' : '저장 금지 미확인'}·공개 주소 유지`) },
     ];
   }
 

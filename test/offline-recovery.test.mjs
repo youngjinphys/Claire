@@ -6,7 +6,7 @@ import { runInNewContext } from 'node:vm';
 test('an updated installation retrieves the public recovery page from its own cache', async () => {
   const worker = await readFile(new URL('../public/sw.js', import.meta.url), 'utf8');
   const page = await readFile(new URL('../public/offline.html', import.meta.url), 'utf8');
-  const oldCache = 'byte-back-offline-v1';
+  const oldCache = 'byte-back-offline-v2';
   const otherCache = 'another-app';
   const handlers = new Map();
   const removed = [];
@@ -50,6 +50,7 @@ test('an updated installation retrieves the public recovery page from its own ca
   let fallback;
   navigate({ request: { mode: 'navigate', method: 'GET' }, respondWith(result) { fallback = result; } });
   assert.match(await fallback, /<a\s+href="\/">[^<]+<\/a>/u);
+  assert.match(await fallback, /<link rel="icon" href="data:,">/u);
   for (const request of [{ mode: 'cors', method: 'GET' }, { mode: 'navigate', method: 'POST' }]) {
     navigate({ request, respondWith() { assert.fail('Only GET navigations receive the public page'); } });
   }

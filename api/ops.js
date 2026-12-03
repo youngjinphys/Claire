@@ -2,13 +2,13 @@ import config from '../aleph.config.json' with { type: 'json' };
 import { compareDeploymentIdentity } from '../src/deployment-evidence.mjs';
 import { PROBES, redactResponse, operationsSnapshot } from '../src/operations.mjs';
 import { createResponseLifetime } from '../src/probe-response-lifetime.mjs';
+import { hasNoStore } from '../src/cache-control.mjs';
 
 // Read-only evidence adapter; it never returns a note body, token, email or person ID.
 // Probes originate on the server and target the deployed app, not a client URL.
 const REGEX_HOST = /^[a-z0-9][a-z0-9.-]*\.vercel\.app$/iu;
 const SAFE_ERROR = /^[A-Z][A-Z0-9_]{2,63}$/u;
 const isJson = value => /^application\/json(?:;|$)/iu.test(value || '');
-const hasNoStore = value => /\bno-store\b/iu.test(value || '');
 const RESTORE_ERRORS = new Set(['UNAUTHORIZED','RESTORE_NOT_AUTHORIZED','RESTORE_DISABLED','VERIFIED_BACKUP_NOT_CONFIGURED','UNVERIFIED_NOTE_BACKUP']);
 
 // Bound actual received bytes, not the untrusted Content-Length header or

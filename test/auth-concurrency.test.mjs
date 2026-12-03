@@ -267,35 +267,56 @@ for(const action of ['login','session']){
   });
 }
 
+async function callWithProviderSession(action, providerStatus, sessionFields = {}) {
+  let logoutCalls=0;
+  const transport=async url=>{
+    const path=new URL(String(url));
+    if(path.pathname.endsWith('/token'))return new Response(JSON.stringify({
+      access_token:'fixture-access',refresh_token:'fixture-refresh-next',token_type:'bearer',expires_in:3600,
+      user:{id:'11111111-1111-4111-8111-111111111111'}, ...sessionFields,
+    }),{headers:{'content-type':'application/json'}});
+    if(path.pathname.endsWith('/logout')){
+      logoutCalls++;
+      return providerStatus===204?new Response(null,{status:204}):
+        new Response(JSON.stringify({error:'synthetic provider detail'}),{
+          status:providerStatus,headers:{'content-type':'application/json','x-supabase-api-version':'2024-01-01'},
+        });
+    }
+    throw Error('unexpected synthetic request');
+  };
+  const handler=createAuthHandler({
+    env:{SUPABASE_URL:'https://fixture.invalid',SUPABASE_PUBLISHABLE_KEY:'fixture-only'},
+    supabaseFactory:(url,key,options)=>createClient(url,key,{...options,global:{fetch:transport}}),
+  });
+  const result={headers:{},setHeader(name,value){this.headers[name.toLowerCase()]=value;},
+    status(code){this.code=code;return this;},json(body){this.body=body;return this;}};
+  await handler({method:'POST',query:{action},headers:{cookie:'aleph_refresh=fixture-refresh'}},result);
+  return {logoutCalls, result};
+}
 for(const providerStatus of [204,401,403,404,500]){
   test(`installed SDK logout response ${providerStatus} is reported within its observable limits`,async()=>{
-    let logoutCalls=0;
-    const transport=async url=>{
-      const path=new URL(String(url));
-      if(path.pathname.endsWith('/token'))return new Response(JSON.stringify({
-        access_token:'fixture-access',refresh_token:'fixture-refresh-next',token_type:'bearer',expires_in:3600,
-        user:{id:'11111111-1111-4111-8111-111111111111'},
-      }),{headers:{'content-type':'application/json'}});
-      if(path.pathname.endsWith('/logout')){
-        logoutCalls++;
-        return providerStatus===204?new Response(null,{status:204}):
-          new Response(JSON.stringify({error:'synthetic provider detail'}),{
-            status:providerStatus,headers:{'content-type':'application/json','x-supabase-api-version':'2024-01-01'},
-          });
-      }
-      throw Error('unexpected synthetic request');
-    };
-    const handler=createAuthHandler({
-      env:{SUPABASE_URL:'https://fixture.invalid',SUPABASE_PUBLISHABLE_KEY:'fixture-only'},
-      supabaseFactory:(url,key,options)=>createClient(url,key,{...options,global:{fetch:transport}}),
-    });
-    const result={headers:{},setHeader(name,value){this.headers[name.toLowerCase()]=value;},
-      status(code){this.code=code;return this;},json(body){this.body=body;return this;}};
-    await handler({method:'POST',query:{action:'logout'},headers:{cookie:'aleph_refresh=fixture-refresh'}},result);
+    const {logoutCalls, result} = await callWithProviderSession('logout', providerStatus);
     assert.equal(logoutCalls,1);
     assert.equal(result.code,providerStatus===500?503:200);
     assert.deepEqual(result.body,providerStatus===500?{error:'REMOTE_LOGOUT_UNCONFIRMED'}:{ok:true});
     assert.match(result.headers['set-cookie'],/Max-Age=0/);
     assert.doesNotMatch(JSON.stringify(result.body),/synthetic provider detail/);
   });
+}
+
+for (const field of ['access_token', 'refresh_token']) {
+  for (const action of ['session', 'logout']) {
+    test(action + ' rejects a non-string provider ' + field, async () => {
+      const {logoutCalls, result} = await callWithProviderSession(action, 204, {[field]: 42});
+      assert.equal(result.code, 503);
+      assert.equal(logoutCalls, 0);
+      if (action === 'session') {
+        assert.deepEqual(result.body, {error: 'AUTH_BACKEND_UNAVAILABLE'});
+        assert.equal(Object.hasOwn(result.headers, 'set-cookie'), false);
+      } else {
+        assert.deepEqual(result.body, {error: 'REMOTE_LOGOUT_UNCONFIRMED'});
+        assert.match(result.headers['set-cookie'], /Max-Age=0/);
+      }
+    });
+  }
 }

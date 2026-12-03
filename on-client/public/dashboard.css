@@ -151,15 +151,15 @@ td { padding: 13px 12px; border-bottom: 1px solid rgba(162,191,223,.09); color: 
 tbody tr:hover { background: #14243a; }
 .event-tag { display: inline-block; border: 1px solid rgba(133,239,215,.3); border-radius: 5px; padding: 2px 7px; color: var(--mint); }
 .event-tag.xdr { color: var(--orange); border-color: rgba(255,203,146,.35); }
-.event-table { container-type: inline-size; }
-.event-column-label { display: none; }
+.record-table { container-type: inline-size; }
+.record-column-label { display: none; }
 @container (width < 640px) {
-  .event-table table, .event-table tbody { display: block; min-width: 0; }
-  .event-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .event-table tbody tr { display: block; border-top: 1px solid var(--line); padding: 10px 0; }
-  .event-table td { display: block; padding: 4px 0; border: 0; font-size: 12px; }
-  .event-table td:not([colspan]) { display: grid; grid-template-columns: 5rem minmax(0, 1fr); align-items: baseline; gap: 8px; }
-  .event-column-label { display: block; color: var(--soft); }
+  .record-table table, .record-table tbody, .record-table caption { display: block; min-width: 0; }
+  .record-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .record-table tbody tr { display: block; border-top: 1px solid var(--line); padding: 10px 0; }
+  .record-table td { display: block; padding: 4px 0; border: 0; font-size: 12px; }
+  .record-table td:not([colspan]) { display: grid; grid-template-columns: 5rem minmax(0, 1fr); align-items: baseline; gap: 8px; }
+  .record-column-label { display: block; color: var(--soft); }
   .event-table .event-tag { justify-self: start; }
 }
 .provenance { margin: 26px 0 0; padding: 20px 0; border-top: 1px solid var(--line); display: grid; grid-template-columns: 240px minmax(0,1fr); gap: 25px; }
@@ -209,7 +209,7 @@ footer { padding: 14px 0 7px; border-top: 1px solid var(--line); color: var(--mu
 .measurement-log summary { cursor: pointer; font-size: 13px; padding: 12px 0; color: var(--mint); }
 .measurement-log summary:focus-visible, .table-scroll:focus-visible { outline: 2px solid var(--mint); outline-offset: 3px; }
 .measurement-log th { width: 20%; }
-.measurement-log time { display: block; color: var(--soft); font-size: 10px; margin-top: 5px; }
+.measurement-log .sensor-time { display: block; color: var(--soft); font-size: 11px; margin-top: 3px; }
 .measurement-log caption { text-align: left; color: var(--muted); font-size: 11px; padding: 10px; }
 .legend-memory:before { background: repeating-linear-gradient(to right, currentColor 0 5px, transparent 5px 8px) !important; }
 @media (min-width: 1180px) and (max-width: 1450px) {
@@ -238,26 +238,22 @@ footer { padding: 14px 0 7px; border-top: 1px solid var(--line); color: var(--mu
 #integrated-host-root .student-host-panel > p { color: var(--soft); font-size: 12px; line-height: 1.7; margin: 8px 0 14px; }
 #integrated-host-root .student-host-cards { container-type: inline-size; margin-bottom: 16px; }
 #integrated-host-root .student-host-cards > div {
-  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
-  gap: 1px !important; margin-bottom: 0 !important;
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
   border: 1px solid var(--line); background: var(--line);
 }
-#integrated-host-root .host-loading-grid { display: grid; }
-#integrated-host-root .host-loading strong { display: block; }
 #integrated-host-root .host-loading-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 #integrated-host-root .host-loading-actions span {
   width: 150px; height: 40px; margin-bottom: 6px; border-radius: 8px;
   background: rgba(162, 191, 223, .09);
 }
 #integrated-host-root [data-host-card] {
-  background: var(--panel) !important;
-  border: 0 !important;
-  border-radius: 0 !important;
-  padding: 16px !important;
+  background: var(--panel);
+  padding: 16px;
   min-width: 0;
 }
 #integrated-host-root [data-host-card] h4 { margin: 0; font-size: 12px; font-weight: 700; color: #c7d5e8; letter-spacing: -.01em; }
-#integrated-host-root [data-host-card] strong { font-size: clamp(18px, 1.85vw, 26px); line-height: 1.25; letter-spacing: -.035em; margin: 14px 0 11px !important; font-variant-numeric: tabular-nums; color: var(--ink); }
+#integrated-host-root [data-host-card] strong { display: block; overflow-wrap: anywhere; font-size: clamp(18px, 1.85vw, 26px); line-height: 1.25; letter-spacing: -.035em; margin: 14px 0 11px; font-variant-numeric: tabular-nums; color: var(--ink); }
 #integrated-host-root [data-host-card] p { font-size: 11px; margin: 5px 0; color: #91a8bf; line-height: 1.6; word-break: keep-all; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 #integrated-host-root .btn {
   font-size: 12px; font-weight: 700; background: #15283e; color: var(--ink);
@@ -328,7 +324,7 @@ footer { padding: 14px 0 7px; border-top: 1px solid var(--line); color: var(--mu
 }
 .provenance-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 @container (min-width: 52rem) {
-  #integrated-host-root .student-host-cards > div { grid-template-columns: repeat(4, minmax(0, 1fr)) !important; }
+  #integrated-host-root .student-host-cards > div { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 @media (max-width: 1300px) {
   .provenance-grid { grid-template-columns: repeat(2, minmax(0,1fr)); }
@@ -355,7 +351,7 @@ footer { padding: 14px 0 7px; border-top: 1px solid var(--line); color: var(--mu
 
 /* Compact the summary on small screens without hiding failures or source time. */
 @media (max-width: 560px) {
-  #integrated-host-root [data-host-card] { min-height: 128px; padding: 12px 10px !important; }
-  #integrated-host-root [data-host-card] strong { margin: 9px 0 7px !important; }
+  #integrated-host-root [data-host-card] { min-height: 128px; padding: 12px 10px; }
+  #integrated-host-root [data-host-card] strong { margin: 9px 0 7px; }
   #integrated-host-root [data-host-card] p { margin: 4px 0; }
 }

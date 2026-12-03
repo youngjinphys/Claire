@@ -24,3 +24,10 @@ test('summary values in one row share tracks when a metric label wraps', () => {
   assert.match(operations, /\.metric \{[^}]*grid-template-rows:subgrid/u);
   assert.match(operations, /\.dash-metrics \{ grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/u);
 });
+
+test('the ledger uses its available width to switch between eight columns and labeled rows', () => {
+  const minWidth = /\btable \{[^}]*min-width:(\d+)px/u.exec(operations)[1];
+  assert.match(operations, /\.table-wrap \{[^}]*container:ledger \/ inline-size/u);
+  assert.ok(operations.includes('@container ledger (width < ' + minWidth + 'px)'));
+  assert.ok(operations.includes('@container ledger (640px <= width < ' + minWidth + 'px)'));
+});

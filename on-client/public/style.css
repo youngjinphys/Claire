@@ -185,6 +185,17 @@ main:focus { outline: none; }
 .explanation p { margin: 4px 0 0; white-space: pre-wrap; }
 
 .student-slot { min-height: 40px; }
+.student-host-cards { container-type: inline-size; margin: 12px 0; }
+.student-host-cards > div {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px;
+  border: 1px solid var(--border); background: var(--border);
+}
+@container (min-width: 48rem) {
+  .student-host-cards > div { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+.student-host-cards article { padding: 12px 16px; background: var(--surface); }
+.student-host-cards strong { display: block; margin: 6px 0; font-size: 1.12rem; line-height: 1.35; }
+.student-host-cards p { margin: 4px 0 0; }
 .student-text { margin: 0; white-space: pre-wrap; }
 #action-result, #student-action { overflow-wrap: anywhere; margin-bottom: 12px; }
 #action-result p { margin: 6px 0; }

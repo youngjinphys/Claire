@@ -146,7 +146,8 @@ export function trimHistory(history, now = Date.now()) {
 }
 export function appendGap(history, now = Date.now()) {
   const recent = trimHistory(history, now);
-  if (recent.length && recent.at(-1).cpu === null && recent.at(-1).memory === null && recent.at(-1).time === now) return recent;
+  const last = recent.at(-1);
+  if (last?.time === now && last.cpu === null && last.memory === null && !Object.hasOwn(last, 'metrics')) return recent;
   return [...recent, { time: now, cpu: null, memory: null }].slice(-MAX_SAMPLES);
 }
 export function appendSample(history, snapshot, now = Date.now()) {

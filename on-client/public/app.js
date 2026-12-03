@@ -1322,24 +1322,43 @@ const STUDENT_SLOTS = {
   action: { slot: 'student-action', fn: 'renderAction' },
 };
 
-function renderStudent(kind) {
-  const { slot, fn } = STUDENT_SLOTS[kind];
-  const target = $(slot);
+function studentContent(kind, fn) {
   if (studentLoadFailed) {
-    return setChildren(target, stateBox('error', '학생 구현 화면을 불러오지 못했습니다. 브라우저 새로고침(F5)으로 다시 시도하세요. 제공 UI는 계속 동작합니다.'));
+    return stateBox('error', '학생 구현 화면을 불러오지 못했습니다. 브라우저 새로고침(F5)으로 다시 시도하세요. 제공 UI는 계속 동작합니다.');
   }
-  if (!studentView || typeof studentView[fn] !== 'function') return setChildren(target, stateBox('empty', STUDENT_PENDING));
+  if (!studentView || typeof studentView[fn] !== 'function') return stateBox('empty', STUDENT_PENDING);
   let output;
   try {
     output = studentView[fn](studentData(kind));
   } catch {
-    return setChildren(target, stateBox('error', `학생 구현 ${fn} 실행 중 오류가 발생했습니다. 제공 UI는 계속 동작합니다.`));
+    return stateBox('error', `학생 구현 ${fn} 실행 중 오류가 발생했습니다. 제공 UI는 계속 동작합니다.`);
   }
   // 학생 반환은 DOM 요소 또는 텍스트만 허용한다. 문자열은 HTML로 해석하지 않는다.
-  if (output instanceof Element) return setChildren(target, output);
-  if (typeof output === 'string') return setChildren(target, el('p', { className: 'student-text', text: output }));
-  if (output == null) return setChildren(target, stateBox('empty', STUDENT_PENDING));
-  setChildren(target, stateBox('error', `학생 구현 ${fn}의 반환 형식이 DOM 요소 또는 텍스트가 아닙니다.`));
+  if (output instanceof Element) return output;
+  if (typeof output === 'string') return el('p', { className: 'student-text', text: output });
+  if (output == null) return stateBox('empty', STUDENT_PENDING);
+  return stateBox('error', `학생 구현 ${fn}의 반환 형식이 DOM 요소 또는 텍스트가 아닙니다.`);
+}
+
+function renderStudent(kind) {
+  const { slot, fn } = STUDENT_SLOTS[kind];
+  const target = $(slot);
+  const focused = document.activeElement;
+  // A late student view can push a later, already focused control off screen.
+  // Keep that control at its reading position only if the user could see it.
+  const followsSlot = focused?.matches(':focus-visible') && !target.contains(focused)
+    && (target.compareDocumentPosition(focused) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const before = followsSlot ? focused.getBoundingClientRect() : null;
+  setChildren(target, studentContent(kind, fn));
+  if (before && before.top >= 0 && before.bottom <= window.innerHeight && document.activeElement === focused) {
+    const after = focused.getBoundingClientRect();
+    const style = window.getComputedStyle(focused);
+    const outline = Math.max(0, parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset));
+    const margin = Math.min(outline, before.top, window.innerHeight - before.bottom);
+    if (after.top < margin || after.bottom > window.innerHeight - margin) {
+      window.scrollBy({ top: after.top - before.top, behavior: 'instant' });
+    }
+  }
 }
 
 function renderAllStudent() {

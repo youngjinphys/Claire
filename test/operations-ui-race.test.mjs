@@ -145,17 +145,17 @@ for(const model of lifecycleModels)test(`${model.name}: pageshow coalesces into 
   await until(()=>x.requests.length===2);
   assert.equal(x.requests[1].options.headers.Authorization,'Bearer fixture-latest-return');
   assert.equal(x.requests[1].options.signal.aborted,false);
-  x.requests[1].resolve(response(snapshot('RETURNED',2)));
-  await until(()=>x.node('ops-target').textContent==='RETURNED');
+  x.requests[1].resolve(response(snapshot('https://returned.example.test',2)));
+  await until(()=>x.node('ops-target').textContent==='https://returned.example.test');
   assert.equal(x.node('ops-refresh').getAttribute('aria-disabled'),'false');
   assert.equal(x.node('ops-state').classList.contains('status-failed'),false);
-  x.requests[0].resolve(response(snapshot('HIDDEN_OLD',1)));await tick();await tick();
-  assert.equal(x.node('ops-target').textContent,'RETURNED');assert.equal(x.requests.length,2);
+  x.requests[0].resolve(response(snapshot('https://hidden-old.example.test',1)));await tick();await tick();
+  assert.equal(x.node('ops-target').textContent,'https://returned.example.test');assert.equal(x.requests.length,2);
 });
 
 test('page suspension preserves the snapshot and focus while cancelling its pending body',async t=>{
   const x=await setup(t,{manualTimers:true});
-  x.requests[0].resolve(response(snapshot('PREVIOUS',1)));await until(()=>x.node('ops-target').textContent==='PREVIOUS');
+  x.requests[0].resolve(response(snapshot('https://previous.example.test',1)));await until(()=>x.node('ops-target').textContent==='https://previous.example.test');
   const chartNodes=x.node('outcomes-chart').children,rows=x.node('evidence-body').children;
   const focus=chartNodes.find(node=>node.getAttribute('role')==='button');assert.ok(focus);focus.focus();
   x.refresh();await x.runTasks();let cancelled=0;
@@ -163,12 +163,12 @@ test('page suspension preserves the snapshot and focus while cancelling its pend
   x.requests[1].resolve(pending);await until(()=>pending.body.locked);
   x.win.dispatchEvent(new Event('pagehide'));await until(()=>cancelled===1);
   assert.equal(pending.body.locked,false);
-  assert.equal(x.node('ops-target').textContent,'PREVIOUS');assert.equal(x.node('metric-observed').textContent,'1');
+  assert.equal(x.node('ops-target').textContent,'https://previous.example.test');assert.equal(x.node('metric-observed').textContent,'1');
   assert.equal(x.node('evidence-body').children,rows);assert.equal(x.node('outcomes-chart').children,chartNodes);
   assert.equal(x.node('ops-export').disabled,false);assert.equal(x.doc.activeElement,focus);
   assert.match(x.node('ops-state').textContent,/관측 일시 중지.*마지막으로 받은 기록/u);
   x.win.dispatchEvent(new Event('pageshow'));await x.runTasks();await until(()=>x.requests.length===3);
-  x.requests[2].resolve(response(snapshot('RESUMED',2)));await until(()=>x.node('ops-target').textContent==='RESUMED');
+  x.requests[2].resolve(response(snapshot('https://resumed.example.test',2)));await until(()=>x.node('ops-target').textContent==='https://resumed.example.test');
   assert.equal(x.doc.activeElement,focus);assert.equal(x.node('outcomes-chart').children,chartNodes);
   assert.equal(x.node('ops-state').classList.contains('status-failed'),false);
 });
@@ -179,7 +179,7 @@ test('a second pagehide invalidates a queued resume and pageshow without suspens
   x.win.dispatchEvent(new Event('pagehide'));x.win.dispatchEvent(new Event('pageshow'));x.win.dispatchEvent(new Event('pagehide'));
   await x.runTasks();assert.equal(x.requests.length,1);assert.equal(x.pendingTasks(),0);assert.equal(x.node('ops-refresh').getAttribute('aria-disabled'),'true');
   x.win.dispatchEvent(new Event('pageshow'));await x.runTasks();await until(()=>x.requests.length===2);
-  x.requests[1].resolve(response(snapshot('RESUMED_ONCE',1)));await until(()=>x.node('ops-target').textContent==='RESUMED_ONCE');
+  x.requests[1].resolve(response(snapshot('https://resumed-once.example.test',1)));await until(()=>x.node('ops-target').textContent==='https://resumed-once.example.test');
   x.win.dispatchEvent(new Event('pageshow'));await x.runTasks();assert.equal(x.requests.length,2);
   x.requests[0].reject(Error('old hidden read'));await tick();
   assert.equal(x.node('ops-state').classList.contains('status-failed'),false);
@@ -187,7 +187,7 @@ test('a second pagehide invalidates a queued resume and pageshow without suspens
 
 test('an idle published observation sends no request during or after registration-order pagehide',async t=>{
   const x=await setup(t,{manualTimers:true,beforeInit(win){win.addEventListener('pagehide',()=>win.dispatchEvent(new Event('aleph:session')));}});
-  x.requests[0].resolve(response(snapshot('IDLE',2)));await until(()=>x.node('ops-target').textContent==='IDLE');
+  x.requests[0].resolve(response(snapshot('https://idle.example.test',2)));await until(()=>x.node('ops-target').textContent==='https://idle.example.test');
   const before={started:x.requests.length,active:x.requests.filter(request=>!request.options.signal.aborted).length,
     target:x.node('ops-target').textContent,observed:x.node('metric-observed').textContent};
   x.win.dispatchEvent(new Event('pagehide'));x.refresh();x.node('ops-refresh').click();
@@ -201,16 +201,16 @@ test('a visible refresh burst invalidates old publication immediately and sends 
   const x=await setup(t,{manualTimers:true});
   x.setToken('fixture-intermediate');x.refresh();x.setToken('fixture-final');x.refresh();x.node('ops-refresh').click();
   assert.equal(x.requests.length,1);assert.equal(x.requests[0].options.signal.aborted,true);assert.equal(x.pendingTasks(),1);
-  x.requests[0].resolve(response(snapshot('STALE',1)));await tick();await tick();
-  assert.notEqual(x.node('ops-target').textContent,'STALE');
+  x.requests[0].resolve(response(snapshot('https://stale.example.test',1)));await tick();await tick();
+  assert.notEqual(x.node('ops-target').textContent,'https://stale.example.test');
   await x.runTasks();assert.equal(x.requests.length,2);assert.equal(x.requests[1].options.headers.Authorization,'Bearer fixture-final');
-  x.requests[1].resolve(response(snapshot('CURRENT',2)));await until(()=>x.node('ops-target').textContent==='CURRENT');
+  x.requests[1].resolve(response(snapshot('https://current.example.test',2)));await until(()=>x.node('ops-target').textContent==='https://current.example.test');
   assert.equal(x.node('ops-refresh').getAttribute('aria-disabled'),'false');assert.equal(x.pendingTasks(),0);
 });
 
 test('a successful operations response releases its acquired reader lock',async t=>{
-  const x=await setup(t),received=response(snapshot('RELEASED',1));
-  x.requests[0].resolve(received);await until(()=>x.node('ops-target').textContent==='RELEASED');
+  const x=await setup(t),received=response(snapshot('https://released.example.test',1));
+  x.requests[0].resolve(received);await until(()=>x.node('ops-target').textContent==='https://released.example.test');
   assert.equal(received.body.locked,false);
 });
 
@@ -226,11 +226,11 @@ test('an older response cannot replace the latest observation',async t=>{
   const x=await setup(t);
   x.setToken('fixture-new');x.refresh();await x.runTasks();
   assert.equal(x.requests.length,2);
-  x.requests[1].resolve(response(snapshot('NEW',2)));
-  await until(()=>x.node('ops-target').textContent==='NEW');
-  x.requests[0].resolve(response(snapshot('OLD',1)));
+  x.requests[1].resolve(response(snapshot('https://new.example.test',2)));
+  await until(()=>x.node('ops-target').textContent==='https://new.example.test');
+  x.requests[0].resolve(response(snapshot('https://old.example.test',1)));
   await tick();await tick();
-  assert.equal(x.node('ops-target').textContent,'NEW');
+  assert.equal(x.node('ops-target').textContent,'https://new.example.test');
   assert.equal(x.node('metric-observed').textContent,'2');
   assert.equal(x.node('ops-refresh').getAttribute('aria-disabled'),'false');
   assert.equal(x.requests[0].options.headers.Authorization,'Bearer fixture-old');
@@ -243,8 +243,8 @@ test('an older failure cannot finish or replace a newer pending request',async t
   await tick();await tick();
   assert.equal(x.node('ops-refresh').getAttribute('aria-disabled'),'true');
   assert.match(x.node('ops-state').textContent,/관측 중/);
-  x.requests[1].resolve(response(snapshot('NEW',2)));
-  await until(()=>x.node('ops-target').textContent==='NEW');
+  x.requests[1].resolve(response(snapshot('https://new.example.test',2)));
+  await until(()=>x.node('ops-target').textContent==='https://new.example.test');
   assert.equal(x.node('ops-refresh').getAttribute('aria-disabled'),'false');
   assert.equal(x.node('ops-state').classList.contains('status-failed'),false);
 });
@@ -254,20 +254,20 @@ test('an older delayed response body cannot replace a newer successful request',
   let cancelled=false;
   x.requests[0].resolve(new Response(new ReadableStream({start(controller){body.promise.then(value=>{if(cancelled)return;controller.enqueue(new TextEncoder().encode(JSON.stringify(value)));controller.close();});},cancel(){cancelled=true;}}),{headers:{'content-type':'application/json'}}));
   await tick();x.refresh();await x.runTasks();
-  x.requests[1].resolve(response(snapshot('NEW',2)));
-  await until(()=>x.node('ops-target').textContent==='NEW');
-  body.resolve(snapshot('OLD',1));await tick();await tick();
-  assert.equal(x.node('ops-target').textContent,'NEW');
+  x.requests[1].resolve(response(snapshot('https://new.example.test',2)));
+  await until(()=>x.node('ops-target').textContent==='https://new.example.test');
+  body.resolve(snapshot('https://old.example.test',1));await tick();await tick();
+  assert.equal(x.node('ops-target').textContent,'https://new.example.test');
   assert.equal(x.node('metric-observed').textContent,'2');
 });
 
 test('the latest failure remains visible and retains the previous observation',async t=>{
   const x=await setup(t);
-  x.requests[0].resolve(response(snapshot('PREVIOUS',1)));
-  await until(()=>x.node('ops-target').textContent==='PREVIOUS');
+  x.requests[0].resolve(response(snapshot('https://previous.example.test',1)));
+  await until(()=>x.node('ops-target').textContent==='https://previous.example.test');
   x.refresh();await x.runTasks();x.requests[1].reject(Error('synthetic failure'));
   await until(()=>x.node('ops-state').classList.contains('status-failed'));
-  assert.equal(x.node('ops-target').textContent,'PREVIOUS');
+  assert.equal(x.node('ops-target').textContent,'https://previous.example.test');
   assert.match(x.node('ops-state').textContent,/증적 조회 실패/);
   assert.equal(x.node('ops-refresh').getAttribute('aria-disabled'),'false');
 });
@@ -285,20 +285,90 @@ test('record list distinguishes an empty result from an observation without an H
   ]);
 
   x.refresh();await x.runTasks();
-  x.requests[1].resolve(response(snapshot('EMPTY',0)));
-  await until(()=>x.node('ops-target').textContent==='EMPTY');
+  x.requests[1].resolve(response(snapshot('https://empty.example.test',0)));
+  await until(()=>x.node('ops-target').textContent==='https://empty.example.test');
   assert.deepEqual(list.children.map(child=>child.textContent),['이번 조회에서 받은 서버 기록이 없습니다.']);
+});
+
+test('invalid official credit and impossible HTTP observations preserve the last exportable snapshot',async t=>{
+  const x=await setup(t);
+  x.requests[0].resolve(response(snapshot('https://previous.example.test',1)));
+  await until(()=>x.node('ops-target').textContent==='https://previous.example.test');
+  for(const patch of [
+    {verdict:{stagesVerified:1}}, {verdict:{attackTypesVerified:-1}},
+    {verdict:{officialJudgeEvidence:true}}, {verdict:{complete:true}},
+    {policy:{verifiedByEngine:true}}, {policy:{liveEngineDecisions:1}},
+    {detection:{eventCount:0}}, {detection:{liveEventObserved:true}},
+    {revocation:{executed:true}}, {revocation:{effectiveAt:'fixture'}},
+    {recovery:{restoredVersion:'fixture'}}, {recovery:{verifiedBackupVersion:'fixture'}},
+    {recovery:{liveRestored:true}}, {recovery:{readbackVerified:true}},
+    {record:{source:'not_observed'}}, {summary:{observed:0}},
+    {record:{httpStatus:99}}, {record:{httpStatus:600}},
+    {record:{httpStatus:null},summary:{httpCount:0}},
+    {record:{outcome:'unrun'},summary:{verified:0,unrun:1,observed:0}},
+  ]){
+    const invalid=snapshot('https://invalid.example.test',1);
+    for(const section of ['policy','detection','revocation','recovery','verdict'])
+      Object.assign(invalid[section],patch[section]);
+    Object.assign(invalid.records[0],patch.record);
+    Object.assign(invalid.summary,patch.summary);
+    x.refresh();await x.runTasks();
+    x.requests.at(-1).resolve(response(invalid));
+    await until(()=>x.node('ops-refresh').getAttribute('aria-disabled')==='false');
+    const failure=patch.summary?.observed===0 && !patch.record ? /SERVER_RECORD_COUNT_MISMATCH/u : /INVALID_EVIDENCE_CONTRACT/u;
+    assert.match(x.node('ops-state').textContent,failure);
+    assert.equal(x.node('ops-target').textContent,'https://previous.example.test');
+    assert.equal(x.node('ops-export').disabled,false);
+  }
+});
+
+test('only v1 public fields and scalar leaf values can enter the JSON download',async t=>{
+  const x=await setup(t);
+  x.node('ops-export').disabled=true;
+  for(const [i,alter] of [
+    body=>{body.extra='fixture';},
+    body=>{body.policy.extra='fixture';},
+    body=>{body.records[0].extra='fixture';},
+    body=>{body.records[0].expected={extra:'fixture'};},
+    body=>{body.policy.rules=[{extra:'fixture'}];},
+    body=>{body.target='https://example.test/?extra=fixture';},
+    body=>{body.deployCommit='fixture';},
+    body=>{body.records[0].requestId='id with spaces';},
+    body=>{body.records[0].errorCode='unexpected text';},
+    body=>{body.records[0].checkedAt='2026-01-15Tfixture';},
+  ].entries()){
+    if(i){x.refresh();await x.runTasks();}
+    const received=snapshot('https://unexpected.example.test',1);
+    alter(received);
+    x.requests.at(-1).resolve(response(received));
+    await until(()=>x.node('ops-refresh').getAttribute('aria-disabled')==='false');
+    assert.match(x.node('ops-state').textContent,/INVALID_EVIDENCE_CONTRACT/u);
+    assert.equal(x.node('ops-export').disabled,true);
+  }
+  x.refresh();await x.runTasks();
+  const received=snapshot('https://clean.example.test',1);
+  received.policy.rules=['additional_local_rule'];
+  received.records[0].requestId='icn1::'+'.'.repeat(154);
+  received.records[0].errorCode='UNAUTHORIZED';
+  received.records[0].checkedAt='2026-01-15T03:17:00.000Z';
+  x.requests.at(-1).resolve(response(received));
+  await until(()=>x.node('ops-export').disabled===false);
+  let downloaded;
+  t.mock.method(URL,'createObjectURL',blob=>{downloaded=blob;return 'blob:fixture';});
+  t.mock.method(globalThis,'setTimeout',()=>0);
+  x.node('ops-export').click();
+  assert.deepEqual(JSON.parse(await downloaded.text()),received);
 });
 
 test('an older success cannot erase a newer failure',async t=>{
   const x=await setup(t);
-  x.requests[0].resolve(response(snapshot('PREVIOUS',1)));
-  await until(()=>x.node('ops-target').textContent==='PREVIOUS');
+  x.requests[0].resolve(response(snapshot('https://previous.example.test',1)));
+  await until(()=>x.node('ops-target').textContent==='https://previous.example.test');
   x.refresh();await x.runTasks();x.refresh();await x.runTasks();
   x.requests[2].reject(Error('synthetic current failure'));
   await until(()=>x.node('ops-state').classList.contains('status-failed'));
-  x.requests[1].resolve(response(snapshot('STALE',2)));await tick();await tick();
-  assert.equal(x.node('ops-target').textContent,'PREVIOUS');
+  x.requests[1].resolve(response(snapshot('https://stale.example.test',2)));await tick();await tick();
+  assert.equal(x.node('ops-target').textContent,'https://previous.example.test');
   assert.match(x.node('ops-state').textContent,/증적 조회 실패/);
   assert.equal(x.node('ops-refresh').getAttribute('aria-disabled'),'false');
 });
@@ -316,16 +386,16 @@ test('an initial failure leaves export disabled and the refresh action can retry
   refresh.dispatchEvent(new Event('click'));
   await x.runTasks();
   assert.equal(x.requests.length,2);
-  x.requests[1].resolve(response(snapshot('RECOVERED',1)));
-  await until(()=>x.node('ops-target').textContent==='RECOVERED');
+  x.requests[1].resolve(response(snapshot('https://recovered.example.test',1)));
+  await until(()=>x.node('ops-target').textContent==='https://recovered.example.test');
   assert.equal(x.node('ops-export').disabled,false);
   assert.equal(refresh.getAttribute('aria-disabled'),'false');
 });
 
 for(const failure of ['url','click'])test(`operations export ${failure} failure preserves evidence and cleans up the download anchor`,async t=>{
   const x=await setup(t);
-  x.requests[0].resolve(response(snapshot('EXPORT',2)));
-  await until(()=>x.node('ops-target').textContent==='EXPORT');
+  x.requests[0].resolve(response(snapshot('https://export.example.test',2)));
+  await until(()=>x.node('ops-target').textContent==='https://export.example.test');
   const created=[],revoked=[],timers=[];
   t.mock.method(URL,'createObjectURL',()=>{if(failure==='url')throw Error('private blocked download');created.push('blob:fixture-export');return created.at(-1);});
   t.mock.method(URL,'revokeObjectURL',url=>revoked.push(url));
@@ -336,7 +406,7 @@ for(const failure of ['url','click'])test(`operations export ${failure} failure 
   assert.match(x.node('ops-state').textContent,/JSON 저장 확인 불가/u);
   assert.doesNotMatch(x.node('ops-state').textContent,/private/u);
   assert.equal(x.doc.body.children.length,0);
-  assert.equal(x.node('ops-target').textContent,'EXPORT');
+  assert.equal(x.node('ops-target').textContent,'https://export.example.test');
   assert.equal(x.node('ops-export').disabled,false);
   assert.equal(x.node('metric-observed').textContent,'2');
   assert.equal(revoked.length,0);
@@ -348,8 +418,8 @@ for(const failure of ['url','click'])test(`operations export ${failure} failure 
 
 test('operations export reports a download request and releases its object URL after the click',async t=>{
   const x=await setup(t);
-  x.requests[0].resolve(response(snapshot('EXPORT',2)));
-  await until(()=>x.node('ops-target').textContent==='EXPORT');
+  x.requests[0].resolve(response(snapshot('https://export.example.test',2)));
+  await until(()=>x.node('ops-target').textContent==='https://export.example.test');
   let revoked=false,cleanup,clicked=false;
   t.mock.method(URL,'createObjectURL',()=> 'blob:fixture-export');
   t.mock.method(URL,'revokeObjectURL',()=>{revoked=true;});
@@ -374,19 +444,19 @@ test('operations headers timeout restores the retry control and cancels a late r
   x.requests[0].resolve(new Response(new ReadableStream({cancel(){cancelled++;}}),{headers:{'content-type':'application/json'}}));
   await tick();await tick();
   assert.equal(cancelled,1);
-  assert.notEqual(x.node('ops-target').textContent,'LATE');
+  assert.notEqual(x.node('ops-target').textContent,'https://late.example.test');
 });
 
 test('operations stalled body has a bounded lifetime and retains the last observation',async t=>{
   let cancelled=0;
   const x=await setup(t,{manualTimers:true});
-  x.requests[0].resolve(response(snapshot('PREVIOUS',1)));
-  await until(()=>x.node('ops-target').textContent==='PREVIOUS');
+  x.requests[0].resolve(response(snapshot('https://previous.example.test',1)));
+  await until(()=>x.node('ops-target').textContent==='https://previous.example.test');
   x.refresh();await x.runTasks();
   x.requests[1].resolve(new Response(new ReadableStream({cancel(){cancelled++;}}),{headers:{'content-type':'application/json'}}));
   await tick();x.fireHttpTimeout();await until(()=>x.node('ops-refresh').getAttribute('aria-disabled')==='false');
   assert.equal(cancelled,1);
-  assert.equal(x.node('ops-target').textContent,'PREVIOUS');
+  assert.equal(x.node('ops-target').textContent,'https://previous.example.test');
   assert.equal(x.node('ops-export').disabled,false);
   assert.equal(x.node('ops-refresh').getAttribute('aria-disabled'),'false');
   assert.match(x.node('ops-state').textContent,/마지막으로 받은 기록/u);

@@ -1,16 +1,18 @@
 import { createHmac } from 'node:crypto';
-import { isIP } from 'node:net';
 import { createClient } from '@supabase/supabase-js';
+import { addressIdentity } from '../xdr/address-identity.mjs';
 import { decide as bruteForceDecision } from '../xdr/brute-force/decide.mjs';
 import { decide as webInjectionDecision } from '../xdr/web-injection/decide.mjs';
+
+// Admission limits in supabase/step12_xdr_auth_rate_guard.sql.
+const ACCOUNT_ATTEMPT_LIMIT = 20;
+const SOURCE_ATTEMPT_LIMIT = 50;
 
 // Only an edge-verified source address is used; browser-controlled forwarded-for
 // headers, user agents and account names never become trusted XDR signals.
 export function verifiedEdgeAddress(request, env = process.env) {
   if (env.VERCEL !== '1') return null;
-  const header = request.headers?.['x-vercel-forwarded-for'];
-  const value = Array.isArray(header) ? null : header;
-  return typeof value === 'string' && value === value.trim() && isIP(value) ? value : null;
+  return addressIdentity(request.headers?.['x-vercel-forwarded-for']);
 }
 
 export function validLoginInput(body) {
@@ -73,27 +75,40 @@ export function createAuthRiskGuard({ env = process.env, supabaseFactory = creat
   };
   const rpc = async (name, args) => {
     const { data, error } = await getAdmin().rpc(name, args);
-    if (error || !data || typeof data !== 'object')
+    if (error || !data || typeof data !== 'object' || Array.isArray(data))
       throw new Error('AUTH_RISK_BACKEND_UNAVAILABLE');
     return data;
   };
+  // Both SQL aggregates saturate at 100000. A missing source has no bucket.
+  const validCount = value => Number.isInteger(value) && value >= 0 && value <= 100000;
   return {
     async claim(email, request) {
       const ctx = context(email, request);
       const reply = await rpc('s12_auth_claim', {
         p_account_key: ctx.accountKey, p_source_key: ctx.sourceKey,
       });
-      if (typeof reply.allowed !== 'boolean' || !Number.isInteger(reply.retryAfterSeconds))
+      const {allowed, retryAfterSeconds, accountAttempts, sourceAttempts} = reply;
+      if (typeof allowed !== 'boolean' || !Number.isSafeInteger(retryAfterSeconds)
+          || retryAfterSeconds < 0 || allowed !== (retryAfterSeconds === 0)
+          || !validCount(accountAttempts) || accountAttempts === 0
+          || !validCount(sourceAttempts) || Boolean(ctx.sourceKey) !== (sourceAttempts > 0)
+          || allowed !== (accountAttempts <= ACCOUNT_ATTEMPT_LIMIT && sourceAttempts <= SOURCE_ATTEMPT_LIMIT))
         throw new Error('AUTH_RISK_BACKEND_INVALID');
-      return {...ctx, ...reply};
+      return {...ctx, allowed, retryAfterSeconds, accountAttempts, sourceAttempts};
     },
     async record(ctx, success) {
+      if (typeof success !== 'boolean') throw new TypeError('AUTH_RISK_RESULT_INVALID');
       const result = await rpc('s12_auth_record_result', {
         p_account_key: ctx.accountKey, p_source_key: ctx.sourceKey,
-        p_success: Boolean(success),
+        p_success: success,
       });
+      const {accountFailures, sourceFailures} = result;
+      if (!validCount(accountFailures) || !validCount(sourceFailures)
+          || (!ctx.sourceKey && sourceFailures !== 0)
+          || (success && (accountFailures !== 0 || sourceFailures !== 0)))
+        throw new Error('AUTH_RISK_BACKEND_INVALID');
       return classifyVerifiedLoginFailures({
-        count: result.accountFailures, source: ctx.source, key: ctx.accountKey,
+        count: accountFailures, source: ctx.source, key: ctx.accountKey,
       });
     },
   };

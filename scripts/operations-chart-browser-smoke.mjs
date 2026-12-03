@@ -330,19 +330,35 @@ async function main(){
       await observed("document.getElementById('evidence-scroll').tabIndex===-1",'empty ledger has no unnecessary tab stop');
       if(width===320){
         await cmd('Emulation.setDeviceMetricsOverride',{width:768,height:900,deviceScaleFactor:1,mobile:false});
-        await observed("document.getElementById('evidence-scroll').tabIndex===0",'tablet ledger can scroll with the keyboard');
-        const emptyVisible=await evaluate(`(async()=>{
+        await evaluate("document.getElementById('ops-reset').click();document.getElementById('ops-reset').focus()");
+        await observed("document.getElementById('evidence-scroll').tabIndex===0",'populated tablet ledger is keyboard-scrollable');
+        const tab={key:'Tab',code:'Tab',windowsVirtualKeyCode:9,nativeVirtualKeyCode:9};
+        await cmd('Input.dispatchKeyEvent',{type:'rawKeyDown',...tab});
+        await cmd('Input.dispatchKeyEvent',{type:'keyUp',...tab});
+        const tablet=await evaluate(`(()=>{
           const wrap=document.getElementById('evidence-scroll');
-          document.getElementById('ops-reset').click();
-          wrap.scrollLeft=wrap.scrollWidth;
-          const filter=document.getElementById('filter-state');
-          filter.value='failed';filter.dispatchEvent(new Event('change'));
-          await new Promise(requestAnimationFrame);
+          const cells=[...document.querySelector('#evidence-body tr').cells];
           const area=wrap.getBoundingClientRect();
-          const hint=document.querySelector('.table-empty > span').getBoundingClientRect();
-          return wrap.scrollLeft>0 && hint.width>0 && hint.left>=area.left && hint.right<=area.right;
+          return {focused:document.activeElement===wrap,visible:area.top>=0 && area.bottom<=innerHeight,
+            fits:wrap.scrollWidth===wrap.clientWidth && cells.every(cell=>{
+              const rect=cell.getBoundingClientRect();
+              return rect.width>0 && rect.height>0 && rect.left>=area.left && rect.right<=area.right;
+            }),columns:cells.length,labels:cells.slice(6).map(cell=>cell.querySelector('.cell-label').dataset.label)};
         })()`);
-        assert.ok(emptyVisible,'empty result remains readable at the far edge of a scrolled table');
+        assert.deepEqual(tablet,{focused:true,visible:true,fits:true,columns:8,labels:['요청 ID','확인 시각 (KST)']});
+        const nextPage={key:'PageDown',code:'PageDown',windowsVirtualKeyCode:34,nativeVirtualKeyCode:34};
+        await cmd('Input.dispatchKeyEvent',{type:'rawKeyDown',...nextPage});
+        await cmd('Input.dispatchKeyEvent',{type:'keyUp',...nextPage});
+        await observed("document.activeElement.id==='evidence-scroll' && document.activeElement.scrollTop>0",'PageDown scrolls tablet records');
+        await evaluate("const state=document.getElementById('filter-state');state.value='failed';state.dispatchEvent(new Event('change'))");
+        await observed("document.getElementById('evidence-scroll').tabIndex===-1",'empty tablet ledger leaves the tab order');
+        const emptyVisible=await evaluate(`(()=>{
+          const wrap=document.getElementById('evidence-scroll'),area=wrap.getBoundingClientRect();
+          const hint=document.querySelector('.table-empty > span').getBoundingClientRect();
+          return wrap.scrollTop===0 && wrap.clientWidth===wrap.scrollWidth && hint.width>0
+            && hint.left>=area.left && hint.right<=area.right && hint.top>=area.top && hint.bottom<=area.bottom;
+        })()`);
+        assert.ok(emptyVisible,'empty tablet result remains readable after keyboard scrolling');
         await cmd('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});
       }
       // A response updates the same controls; exercise a formerly-zero bar again.

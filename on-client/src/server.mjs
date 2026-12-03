@@ -79,6 +79,9 @@ const AI_RETRYABLE=new Set(['WB_CLCO_RATE_LIMITED','WB_CLCO_SERVER_UNAVAILABLE',
 const exact=(value,keys)=>record(value)&&Object.keys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
 const uuid=value=>typeof value==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 const confirmation=value=>typeof value==='string'&&/^ac-on-[A-Za-z0-9_-]{43}$/.test(value);
+// Only opaque IDs that the browser can display may appear on a confirmation.
+const publicActionTargetId=value=>typeof value==='string'&&/^(?:device|subject):[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/.test(value)
+  &&!/sk-[A-Za-z0-9_-]{8,}|(?:api[_-]?key|authorization|password):./i.test(value);
 const actionErrors=Object.freeze({
   ACTION_UNSUPPORTED:[503,'현재 원천 서버의 조치 연결과 권한 확인을 지원하지 않습니다.'],
   ACTION_INPUT_INVALID:[400,'조치 요청 항목을 확인하세요.'],ACTION_SCOPE_UNVERIFIED:[403,'현재 사용자와 조치 권한의 연결을 확인할 수 없습니다.'],
@@ -107,7 +110,7 @@ function projectAction(output,method,input) {
   if(method==='prepare'){
     if(d.status!=='prepared'||d.eventId!==input.eventId||d.actionId!==input.actionId||!confirmation(d.confirmationId)
       ||typeof d.confirmationExpiresAt!=='string'||!Number.isFinite(Date.parse(d.confirmationExpiresAt))||!exact(d.target,['id','generation'])
-      ||typeof d.target.id!=='string'||!/^(?:device|subject):[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/.test(d.target.id)
+      ||!publicActionTargetId(d.target.id)
       ||!Number.isSafeInteger(d.target.generation)||d.target.generation<=0)throw engineError('SERVICE_UNAVAILABLE','');
     Object.assign(data,{confirmationId:d.confirmationId,confirmationExpiresAt:d.confirmationExpiresAt,target:{id:d.target.id,generation:d.target.generation}});
   }
@@ -328,6 +331,7 @@ export function createOnServer(serverOptions={}) {
   // C2-R2b: host 가 조치 전용 engine 을 주면 그것만 쓴다(학생 모듈 engine 은 조치에 쓰지 않음). 없으면 기존 동작 그대로.
   const actionEngine=actionConfiguration&&Object.hasOwn(actionConfiguration,'engine')?actionConfiguration.engine:engine;
   const actions=createActionService({engine:actionEngine,databasePath:actionConfiguration?.databasePath,policy:actionConfiguration?.policy,clock:actionConfiguration?.clock,
+    acceptPreparedTargetId:publicActionTargetId,
     resolveContext:typeof actionConfiguration?.resolveContext==='function'?async({signal})=>{
       const request=actionRequests.getStore();if(!request)throw Error('ACTION_SCOPE_UNVERIFIED');
       await request.assertCurrent(request.source);

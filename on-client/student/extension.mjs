@@ -756,11 +756,8 @@ export function hostPanel(state, mode) {
   fileInput.hidden = true;
   fileInput.tabIndex = -1;
   fileInput.setAttribute('aria-label', '로컬 관측 JSON 보고서');
-  const help = hostNode('p', '새 OS 조회: 일반 권한 터미널에서 node student/collect-host.mjs 실행 → 새 observation.json 선택. 이 버튼은 기존 로컬 JSON만 읽으며 OS·방화벽 설정을 변경하지 않습니다.', 'muted');
-  const progress = hostNode('p', state.pending ? '로컬 보고서를 읽고 검증하는 중입니다.'
-    : state.error ? '확인 불가 — ' + (HOST_REASON_GUIDANCE[state.error] || HOST_REASON_GUIDANCE.INVALID_REPORT)
-      : state.latest ? '선택한 보고서를 표시합니다. 사용자 제공 파일의 진위는 이 앱이 인증하지 않습니다.'
-        : HOST_REASON_GUIDANCE.NOT_SELECTED, 'muted');
+  const help = hostNode('p', 'on-client 폴더에서 일반 권한으로 node student/collect-host.mjs를 실행한 뒤, 출력된 경로의 observation.json을 선택하세요. 선택한 파일은 브라우저에서 읽습니다.', 'muted');
+  const progress = hostNode('p', null, 'muted');
   progress.setAttribute('role', 'status');
   progress.setAttribute('aria-live', 'polite');
   const exportStatus = hostNode('div', null, 'muted');
@@ -844,19 +841,8 @@ export function hostPanel(state, mode) {
 
   const card = (title, value, details, kind) => {
     const node = hostNode('article');
-    node.style.padding = '12px';
-    node.style.border = '1px solid #6f8095';
-    node.style.borderRadius = '10px';
-    node.style.minWidth = '0';
-    node.style.background = 'rgba(19, 37, 54, .07)';
-    node.style.borderLeft = kind === 'sdp' ? '4px solid #9783ba' : '4px solid #4b8fa9';
     node.setAttribute('data-host-card', kind);
-    node.append(hostNode('h4', title));
-    const strong = hostNode('strong', value);
-    strong.style.display = 'block';
-    strong.style.marginBottom = '8px';
-    strong.style.overflowWrap = 'anywhere';
-    node.append(strong);
+    node.append(hostNode('h4', title), hostNode('strong', value));
     for (const item of details) node.append(hostNode('p', item, 'muted'));
     return node;
   };
@@ -885,7 +871,7 @@ export function hostPanel(state, mode) {
     const emptyValue = state.pending ? '조회 중' : state.error ? '확인 불가' : '미조회';
     const emptyDetail = state.pending ? '로컬 JSON을 읽는 중 · OS 재측정 아님'
       : state.error ? HOST_REASON_GUIDANCE[state.error] || HOST_REASON_GUIDANCE.INVALID_REPORT
-        : '수집기 실행 후 보고서 선택';
+        : '';
     const fresh = quality.freshness === 'recent';
     const feedFresh = name => fresh && quality.feeds[name]?.freshness === 'recent';
     const feedIssue = name => quality.freshness === 'clock_skew' || quality.feeds[name]?.freshness === 'clock_skew'
@@ -893,19 +879,15 @@ export function hostPanel(state, mode) {
       : quality.freshness === 'stale' || quality.feeds[name]?.freshness === 'stale'
         ? '확인 불가 · 오래된 보고서 또는 원천' : '확인 불가 · 원천 시각 미확인';
     const grid = hostNode('div');
-    grid.style.display = 'grid';
-    grid.style.gridTemplateColumns = 'repeat(auto-fit, minmax(min(100%, 190px), 1fr))';
-    grid.style.marginBottom = '12px';
-    grid.style.gap = '10px';
     const net = latest?.network, fw = latest?.firewall, logs = latest?.windowsEvents;
     grid.append(
       card('네트워크', latest ? (feedFresh('network') ? networkText(net) : feedIssue('network')) : emptyValue, [
         latest ? '조회 기준 ' + hostTime(net?.measuredAt) : emptyDetail,
-        net?.source ? '출처: Node 인터페이스·DNS' : '출처: 조회 전', reasonLine(net),
+        latest ? (net?.source ? '출처: Node 인터페이스·DNS' : '출처: 조회 전') : '인터페이스 · DNS', reasonLine(net),
       ].filter(Boolean), 'network'),
       card('방화벽', latest ? (feedFresh('firewall') ? firewallText(fw) : feedIssue('firewall')) : emptyValue, [
         latest ? '조회 기준 ' + hostTime(fw?.measuredAt) : emptyDetail,
-        fw?.source ? '출처: ' + (latest.platform === 'win32' ? 'Windows 정책' : latest.platform === 'darwin' ? 'Application Firewall' : 'firewalld/UFW') : '출처: 조회 전', reasonLine(fw),
+        latest ? (fw?.source ? '출처: ' + (latest.platform === 'win32' ? 'Windows 정책' : latest.platform === 'darwin' ? 'Application Firewall' : 'firewalld/UFW') : '출처: 조회 전') : '운영체제 방화벽 상태', reasonLine(fw),
       ].filter(Boolean), 'firewall'),
       card('Windows 기록', latest ? (logs?.status === 'not_applicable' ? '해당 없음 · Windows 전용'
         : feedFresh('windowsEvents') ? eventTotal(logs) : feedIssue('windowsEvents')) : emptyValue, [
@@ -1066,7 +1048,7 @@ export function hostPanel(state, mode) {
         : state.latest ? '파일 확인 ' + hostTime(state.loadedAt) + ' · 보고서 생성 ' + hostTime(state.latest.producedAt)
           + (state.hostConflict ? ' · 동일 생성 시각에 상충하는 보고서가 있어 해당 시각의 비교를 제외했습니다.' : '')
           + ' · 사용자 선택 파일(원본·실측 여부 미인증) · 조회 실패를 예시 수치로 대체하지 않습니다.'
-          : HOST_REASON_GUIDANCE.NOT_SELECTED;
+          : '';
     renderExportOutcome();
     region.setAttribute('aria-busy', state.pending ? 'true' : 'false');
     // The click guard blocks repeat selection while the file reads, preserving keyboard focus.

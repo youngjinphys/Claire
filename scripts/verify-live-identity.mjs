@@ -6,6 +6,7 @@ import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {readCurrentCommit} from './bundle-commit-metadata.mjs';
 import {compareDeploymentIdentity} from '../src/deployment-evidence.mjs';
+import {hasNoStore} from '../src/cache-control.mjs';
 
 const root=resolve(import.meta.dirname,'..');
 const checkedConfig=JSON.parse(readFileSync(resolve(root,'aleph.config.json'),'utf8'));
@@ -62,7 +63,7 @@ export async function checkLiveIdentity({
       const cache=response.headers.get('cache-control')??'';
       const length=response.headers.get('content-length');
       if(response.status!==200||response.redirected||!/^application\/json(?:;|$)/iu.test(type)
-        ||!/\bno-store\b/iu.test(cache)||length!==null&&(!/^\d+$/u.test(length)||Number(length)>8192)){
+        ||!hasNoStore(cache)||length!==null&&(!/^\d+$/u.test(length)||Number(length)>8192)){
         return unavailable('PUBLIC_MANIFEST_UNAVAILABLE',expectedCommit);
       }
       const body=await readLimitedJson(response,lifetime,check);check();

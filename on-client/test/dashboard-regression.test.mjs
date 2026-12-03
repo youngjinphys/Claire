@@ -113,6 +113,18 @@ test('equal timestamps with different sensor evidence stay visible as separate o
     assert.deepEqual(appendSample(history, second, t + 600), history, 'only identical evidence is coalesced');
   }
 });
+test('a measurement without CPU and memory values cannot consume an explicit stop at the same time', () => {
+  const t = Date.UTC(2026, 11, 3);
+  const snapshot = normalizeSnapshot(measured(t, { cpu: null, memory: null }));
+  const sampled = appendSample([], snapshot, t);
+  for (const delay of [0, 1]) {
+    const stopped = appendGap(sampled, t + delay);
+    const { records } = exportMeasurements(stopped, stamp(t + delay));
+    assert.deepEqual(records.map(record => record.type), ['sample', 'gap']);
+    assert.deepEqual(records[0].metrics.disk, snapshot.metrics.disk);
+    assert.deepEqual(appendGap(stopped, t + delay), stopped, 'a repeated stop still coalesces');
+  }
+});
 test('export preserves normalized unavailable reasons without accepting null times from the source API', () => {
   const t = Date.UTC(2026, 11, 1), raw = measured(t);
   raw.data.metrics.cpu.measuredAt = stamp(t - 6500);

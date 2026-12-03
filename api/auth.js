@@ -71,6 +71,10 @@ const requestOriginAllowed = (request) => {
   return true;
 };
 
+const hasSessionTokens = session =>
+  typeof session?.access_token === 'string' && session.access_token.length > 0
+  && typeof session.refresh_token === 'string' && session.refresh_token.length > 0;
+
 const publicSession = (session) => ({
   accessToken: session.access_token,
   expiresAt: session.expires_at ?? null,
@@ -193,8 +197,7 @@ export function createAuthHandler({
       catch { return response.status(503).json({ error: 'AUTH_BACKEND_UNAVAILABLE' }); }
       const error = result?.error;
       const session = result?.data?.session;
-      const success = !error && typeof session?.access_token === 'string' && session.access_token.length > 0
-        && typeof session.refresh_token === 'string' && session.refresh_token.length > 0;
+      const success = !error && hasSessionTokens(session);
       const denialCode = isAuthApiError(error) && error.status === 400 ? error.code : null;
       if (!success && denialCode !== 'invalid_credentials') {
         // Supabase returns transport errors in the same response slot as
@@ -240,7 +243,7 @@ export function createAuthHandler({
           }
           return response.status(503).json({error:'AUTH_BACKEND_UNAVAILABLE'});
         }
-        if (!data?.session?.access_token || !data.session?.refresh_token)
+        if (!hasSessionTokens(data?.session))
           return response.status(503).json({error:'AUTH_BACKEND_UNAVAILABLE'});
         if (generation) generation.write(response, existingCookies, issueGeneration, { token: data.session.refresh_token });
         else setRefreshCookie(response, data.session.refresh_token, env);
@@ -255,7 +258,7 @@ export function createAuthHandler({
     if (refreshToken) {
       try {
         const {data, error} = await supabase.auth.refreshSession({refresh_token:refreshToken});
-        if (error || !data?.session?.access_token || !data.session.refresh_token)
+        if (error || !hasSessionTokens(data?.session))
           return response.status(503).json({error:'REMOTE_LOGOUT_UNCONFIRMED'});
         const result = await supabase.auth.signOut({scope:'local'});
         if (!result || result.error)

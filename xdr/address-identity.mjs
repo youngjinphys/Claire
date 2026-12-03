@@ -1,8 +1,8 @@
 import { isIP } from 'node:net';
 
-// Offline adapter identity only; raw evidence and isolated judge entries stay
-// unchanged. Validate before URL parsing so hosts, ports, aliases, and coercible
-// objects can never be turned into address bindings.
+// Canonical IP identity for XDR candidates and verified login source counters.
+// Validate before URL parsing so hosts, ports, aliases, and coercible objects
+// cannot become address bindings.
 export function addressIdentity(value) {
   if (typeof value !== 'string') return null;
   const family = isIP(value);

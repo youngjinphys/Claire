@@ -106,7 +106,7 @@ button.danger:hover { background:#4c292d }
 .table-bar { display:flex; flex-wrap:wrap; align-items:end; gap:10px; padding:17px 21px; border-top:1px solid var(--line); border-bottom:1px solid var(--line) }
 .table-bar select { width:auto; min-width:133px; padding:9px 27px 9px 11px }
 .table-bar .count { align-self:center; margin-left:auto; font:11px var(--mono); color:var(--quiet) }
-.table-wrap { width:100%; overflow-x:auto; max-height:650px; overflow-y:auto; scrollbar-color:#445760 var(--surface) }
+.table-wrap { position:relative; container:ledger / inline-size; width:100%; overflow-x:auto; max-height:650px; overflow-y:auto; scrollbar-color:#445760 var(--surface) }
 .table-wrap:focus-visible { outline-offset:-3px }
 #evidence,#evidence-title { scroll-margin-top:16px }
 .table-empty { text-align:left; color:var(--muted); padding:22px 15px }
@@ -190,7 +190,8 @@ textarea { min-height:95px; resize:vertical }
   .table-bar { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) }
   .table-bar select { width:100%; min-width:0 }
   .table-bar .count { grid-column:1/-1; margin-left:0 }
-  .table-wrap { position:relative }
+}
+@container ledger (width < 940px) {
   #evidence-table { display:block; min-width:0 }
   #evidence-table thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap }
   #evidence-body { display:block }
@@ -206,6 +207,10 @@ textarea { min-height:95px; resize:vertical }
   #evidence-body td:nth-child(3) { display:block; margin-bottom:5px; font-size:14px; font-weight:650 }
   #evidence-body td.table-empty { display:block; grid-column:1/-1 }
   .table-empty > span { position:static }
+}
+@container ledger (640px <= width < 940px) {
+  #evidence-body tr { column-gap:24px }
+  #evidence-body td:nth-child(n+5) { grid-column:auto }
 }
 @media(max-width:360px) {
   .mainnav a { padding-inline:0 }

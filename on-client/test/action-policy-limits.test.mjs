@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {createActionService} from '../src/actions/service.mjs';
 import {readActionStartupConfiguration,ACTION_STARTUP_SCHEMA} from '../src/actions/action-startup-config.mjs';
+import {createOnServer} from '../src/server.mjs';
 
 const basePolicy={appId:'aleph-on',audience:'on-client',accessPolicyId:'fixture-policy',allowedActions:['device:revoke'],confirmationTtlMs:60000,timeoutMs:10000};
 function fixture(t){
@@ -44,4 +45,59 @@ test('startup and service accept the same inclusive duration bounds and optional
     assert.equal(result.mode,'connected','Inclusive duration bounds must configure the service');
     assert.ok(['ACTION_SCOPE_UNVERIFIED','ACTION_TIMEOUT'].includes(result.error.code),'A valid 1 ms budget may expire before identity validation completes');
   }
+});
+
+test('public preparation persists only a selected target the confirmation can display',async t=>{
+  const {databasePath}=fixture(t);
+  const before=readFileSync(databasePath);
+  const scope={subjectId:'fixture-subject',projectId:'fixture-project',sessionId:'fixture-session',appId:'aleph-on',audience:'on-client',
+    identityVersion:1,accessPolicyId:basePolicy.accessPolicyId,engineGeneration:1,sourcePolicyVersion:'v1'};
+  const actionId=basePolicy.allowedActions[0];
+  const targets=['subject:'+'a'.repeat(80),'device:'+'b'.repeat(81),'subject:opaque@fixture','device:authorization:fixture'];
+  const events=targets.map((id,index)=>({id:'event-'+index,subjectId:scope.subjectId,projectId:scope.projectId,kind:'xdr',
+    at:'2026-01-01T00:00:00.000Z',summary:'Synthetic event',evidence:[],rules:[],state:{access:'allowed',session:'active',device:'unknown'},
+    supportedActions:[actionId],target:{id,generation:1}}));
+  let authorizations=0,dispatches=0;
+  const engine={evidenceMode:'connected',projectId:scope.projectId,
+    readIdentity:()=>({user:{id:scope.subjectId,label:'Fixture'},device:{id:'fixture-device',label:'Fixture',status:'unknown'},session:{id:scope.sessionId,status:'active'}}),
+    readEvents:()=>events,
+    authorizeAction:command=>{authorizations++;return {allowed:true,durableOperations:true,context:scope,eventId:command.eventId,actionId,target:command.target,snapshotDigest:command.snapshotDigest};},
+    executeAction:()=>{dispatches++;throw Error('Unexpected dispatch');},readActionResult:()=>{throw Error('Unexpected result read');}};
+  const actionConfiguration={engine,databasePath,policy:basePolicy,resolveContext:()=>scope};
+  const server=createOnServer({engine,actionConfiguration});
+  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
+  t.after(()=>new Promise((resolve,reject)=>server.close(error=>error?reject(error):resolve())));
+  const origin='http://127.0.0.1:'+server.address().port;
+  const post=(route,body)=>fetch(origin+'/api/actions/'+route,{method:'POST',headers:{origin,'content-type':'application/json'},body:JSON.stringify(body)});
+
+  for(const event of events.slice(1)){
+    const response=await post('prepare',{eventId:event.id,actionId});
+    assert.equal(response.status,503);
+    const body=await response.json();
+    assert.equal(body.error.code,'ACTION_RESULT_UNVERIFIED');
+    assert.equal(body.data,undefined);
+    assert.ok(!JSON.stringify(body).includes(event.target.id));
+  }
+  assert.equal(authorizations,0);
+  assert.deepEqual(readFileSync(databasePath),before);
+  const valid=await post('prepare',{eventId:events[0].id,actionId});
+  assert.equal(valid.status,200);
+  const prepared=await valid.json();
+  assert.equal(prepared.data.status,'prepared');
+  assert.deepEqual(prepared.data.target,events[0].target);
+  const reader=new DatabaseSync(databasePath,{readOnly:true});
+  try{assert.equal(reader.prepare('SELECT COUNT(*) AS total FROM alekov_action_intents').get().total,1);}
+  finally{reader.close();}
+
+  // A trusted caller may already have a wider ID on file. The public result
+  // can still return its scoped receipt without including that target.
+  const internal=await createActionService(actionConfiguration).prepare({eventId:events[2].id,actionId});
+  assert.equal(internal.ok,true);
+  const previous=await post('result',{requestId:internal.data.requestId});
+  assert.equal(previous.status,200);
+  const receipt=await previous.json();
+  assert.equal(receipt.data.receiptId,internal.data.receiptId);
+  assert.equal(receipt.data.status,'prepared');
+  assert.equal(receipt.data.target,undefined);
+  assert.equal(dispatches,0);
 });

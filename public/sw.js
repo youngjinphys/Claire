@@ -1,5 +1,5 @@
 // Cache only the public offline page.
-const CACHE = 'byte-back-offline-v2';
+const CACHE = 'byte-back-offline-v3';
 const OFFLINE_PAGE = '/offline.html';
 
 async function installOfflinePage() {

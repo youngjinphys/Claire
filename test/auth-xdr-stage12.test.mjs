@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import { test } from 'node:test';
 import { AuthApiError, AuthRetryableFetchError } from '@supabase/supabase-js';
 import { createAuthHandler } from '../api/auth.js';
@@ -191,7 +192,7 @@ test('guard sends only HMAC keys, never account or IP to RPC',async()=>{
   const captured=[];
   const mockFactory=()=>({rpc:async(name,args)=>{
     captured.push({name,args});
-    if(name==='s12_auth_claim') return {data:{allowed:true,retryAfterSeconds:0},error:null};
+    if(name==='s12_auth_claim') return {data:{allowed:true,retryAfterSeconds:0,accountAttempts:20,sourceAttempts:20},error:null};
     return {data:{accountFailures:20,sourceFailures:20},error:null};
   }});
   const guard=createAuthRiskGuard({env,supabaseFactory:mockFactory});
@@ -203,4 +204,64 @@ test('guard sends only HMAC keys, never account or IP to RPC',async()=>{
   assert.ok(captured[0].args.p_account_key.startsWith('a:'));
   assert.ok(captured[0].args.p_source_key.startsWith('s:'));
   assert.doesNotMatch(JSON.stringify(captured),/learner@example\.com|198\.51\.100\.30|strong@examplePass/u);
+});
+
+test('verified edge source uses stable counter keys across equivalent IPv6 spellings', async () => {
+  const guard = createAuthRiskGuard({env, supabaseFactory: () => ({
+    rpc: async (_name, args) => ({data: {
+      allowed: true, retryAfterSeconds: 0, accountAttempts: 1, sourceAttempts: args.p_source_key ? 1 : 0,
+    }}),
+  })});
+  const sourceKey = async value => (await guard.claim(goodBody.email, {
+    headers: {'x-vercel-forwarded-for': value},
+  })).sourceKey;
+  const previousKey = value => 's:' + createHmac('sha256', env.SUPABASE_SECRET_KEY)
+    .update('aleph-stage12-auth/s/' + value).digest('hex');
+  const canonical = await sourceKey('2001:db8::1');
+  assert.equal(canonical, previousKey('2001:db8::1'));
+  assert.equal(await sourceKey('192.0.2.1'), previousKey('192.0.2.1'));
+  assert.equal(await sourceKey('2001:0DB8:0000:0:0:0:0000:1'), canonical);
+  assert.notEqual(await sourceKey('2001:db8::2'), canonical);
+  assert.equal(await sourceKey('0:0:0:0:0:FFFF:192.0.2.1'), await sourceKey('::ffff:c000:201'));
+  assert.notEqual(await sourceKey('::ffff:192.0.2.1'), await sourceKey('192.0.2.1'));
+  assert.equal(await sourceKey(['2001:db8::1']), null);
+  assert.equal(await sourceKey(' 2001:db8::1'), null);
+});
+
+test('login only releases the provider session after both SQL guard receipts validate', async () => {
+  const claim = {allowed: true, retryAfterSeconds: 0, accountAttempts: 1, sourceAttempts: 0};
+  const record = {accountFailures: 0, sourceFailures: 0};
+  const edge = {'x-vercel-forwarded-for': '192.0.2.10'};
+  for (const [claimResult, recordResult, expected, signedIn, headers = {}] of [
+    [claim, record, 200, 1],
+    [{...claim, accountAttempts: 20, sourceAttempts: 50}, record, 200, 1, edge],
+    [{...claim, allowed: false, retryAfterSeconds: 15, accountAttempts: 21}, record, 429, 0],
+    [{...claim, allowed: false, retryAfterSeconds: 15, sourceAttempts: 51}, record, 429, 0, edge],
+    [{...claim, accountAttempts: 21, sourceAttempts: 1}, record, 503, 0, edge],
+    [{...claim, sourceAttempts: 51}, record, 503, 0, edge],
+    [{...claim, allowed: false, retryAfterSeconds: 15, accountAttempts: 20, sourceAttempts: 50}, record, 503, 0, edge],
+    [{...claim, accountAttempts: null}, record, 503, 0],
+    [{...claim, sourceAttempts: 1}, record, 503, 0],
+    [{...claim, retryAfterSeconds: 42}, record, 503, 0],
+    [{...claim, allowed: false, retryAfterSeconds: 0}, record, 503, 0],
+    [claim, {}, 503, 1],
+    [claim, [], 503, 1],
+    [claim, {...record, accountFailures: 2}, 503, 1],
+    [claim, {...record, sourceFailures: -1}, 503, 1],
+  ]) {
+    let signIns = 0;
+    const handler = createAuthHandler({env, supabaseFactory: () => ({
+      rpc: async name => ({data: name === 's12_auth_claim' ? claimResult : recordResult}),
+      auth: {signInWithPassword: async () => { signIns++; return {data: {session: liveSession}}; }},
+    })});
+    const response = {
+      headers: {}, setHeader(k,v) { this.headers[k] = v; },
+      status(code) { this.code = code; return this; }, json(body) { this.body = body; },
+    };
+    await handler({method: 'POST', query: {action: 'login'}, headers, body: goodBody}, response);
+    assert.equal(response.code, expected);
+    assert.equal(signIns, signedIn);
+    if (expected === 503) assert.deepEqual(response.body, {error: 'AUTH_RISK_GUARD_UNAVAILABLE'});
+    assert.equal(Object.hasOwn(response.headers, 'Set-Cookie'), expected === 200);
+  }
 });

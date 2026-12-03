@@ -507,6 +507,29 @@ test('bounded history repaint notices a same-time gap without repainting unchang
   assert.match(b.get('measurement-body').children[0].textContent, /관측 중단\/실패 구간/);
 });
 
+test('measurement rows retain labeled values, per-sensor timestamps and explicit gap cells', async t => {
+  const b = await browser(t);
+  const data = sample();
+  data.data.metrics.disk = { status: 'unavailable', measuredAt: data.data.checkedAt, reason: 'DISK_READ_FAILED' };
+  b.context.tableSample = data.data;
+  vm.runInContext('history=[{time:Date.parse(tableSample.checkedAt),metrics:tableSample.metrics}];renderMeasurementRecords()', b.context);
+  const row = b.get('measurement-body').children[0];
+  assert.equal(row.getAttribute('role'), 'row');
+  assert.deepEqual(row.children.map(cell => cell.children[0].textContent), ['기록 시각', 'CPU', '메모리', '디스크', '출처']);
+  for (const cell of row.children) {
+    assert.equal(cell.getAttribute('role'), 'cell');
+    assert.equal(cell.children[0].getAttribute('aria-hidden'), 'true');
+  }
+  assert.equal(row.children[0].querySelector('time').dateTime, data.data.checkedAt);
+  assert.match(row.children[3].textContent, /확인 불가.*조회 시도/u);
+  assert.equal(row.children[3].querySelector('time').dateTime, data.data.checkedAt);
+  vm.runInContext('history=appendGap(history,Date.parse(tableSample.checkedAt)+1);renderMeasurementRecords()', b.context);
+  const gap = b.get('measurement-body').children[0];
+  assert.equal(gap.children.length, 2);
+  assert.equal(gap.children[1].colSpan, 4);
+  assert.equal(gap.children[1].getAttribute('role'), 'cell');
+});
+
 test('explicit Stop creates a missing-data boundary before a subsequent one-shot', async t => {
   const b = await browser(t);
   vm.runInContext('history=[{time:Date.now()-5000,cpu:20,memory:50}];observing=true;stopObserving();', b.context);

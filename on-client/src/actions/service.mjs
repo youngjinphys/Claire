@@ -26,7 +26,7 @@ const event=v=>exact(v,eventKeys)&&['id','subjectId','projectId'].every(k=>ident
   &&exact(v.state,['access','session','device'])&&['allowed','denied','unknown'].includes(v.state.access)&&['active','revoked','expired','unknown'].includes(v.state.session)&&['compliant','noncompliant','unknown'].includes(v.state.device)
   &&Array.isArray(v.supportedActions)&&v.supportedActions.length<=20&&v.supportedActions.every(identifier)&&new Set(v.supportedActions).size===v.supportedActions.length;
 
-export function createActionService({engine,resolveContext,databasePath,policy,clock=Date.now}={}){
+export function createActionService({engine,resolveContext,databasePath,policy,clock=Date.now,acceptPreparedTargetId}={}){
   // Unsupported setup must not open/create files or reinterpret a generic engine as authorized.
   const configured=plain(policy)&&Object.keys(policy).every(k=>['appId','audience','accessPolicyId','allowedActions','confirmationTtlMs','timeoutMs'].includes(k))&&policy.appId==='aleph-on'&&policy.audience==='on-client'&&identifier(policy.accessPolicyId)
     &&Array.isArray(policy.allowedActions)&&policy.allowedActions.length>0&&policy.allowedActions.length<=20&&policy.allowedActions.every(identifier)&&new Set(policy.allowedActions).size===policy.allowedActions.length
@@ -161,6 +161,7 @@ export function createActionService({engine,resolveContext,databasePath,policy,c
       if(!exact(input,['eventId','actionId'])||!identifier(input.eventId)||!identifier(input.actionId))throw own('ACTION_INPUT_INVALID');
       const requested=freeze(structuredClone(input)),scope=await current(signal),found=await readEvent(requested.eventId,scope,signal);
       if(!settings.allowedActions.includes(requested.actionId)||!found.supportedActions.includes(requested.actionId))throw own('ACTION_DENIED');
+      if(acceptPreparedTargetId!==undefined&&acceptPreparedTargetId(found.target.id)!==true)throw own('ACTION_RESULT_UNVERIFIED');
       const requestId=randomUUID(),snapshotDigest=digest(found),base={requestId,scope,eventId:found.id,actionId:requested.actionId,target:found.target,snapshotDigest};
       const command=freeze({...base,fingerprint:digest({schema:'alekov.action.intent.v1',...base})});await authorize(command,scope,signal);
       check(signal);const at=now(),expiresAtMs=at+settings.confirmationTtlMs;

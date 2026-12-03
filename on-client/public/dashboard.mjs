@@ -425,6 +425,23 @@ function renderChart() {
 let lastRenderedRows = null;
 let lastRenderedHistoryLength = -1;
 
+// Narrow tables show the name alongside each value. Screen readers use the
+// column headers in either layout, so the duplicate visual label stays hidden.
+function recordCell(name, value) {
+  const cell = document.createElement('td');
+  cell.setAttribute('role', 'cell');
+  const label = document.createElement('span');
+  label.className = 'record-column-label';
+  label.setAttribute('aria-hidden', 'true');
+  label.textContent = name;
+  if (typeof value === 'string') {
+    const text = document.createElement('span');
+    text.textContent = value;
+    cell.append(label, text);
+  } else cell.append(label, value);
+  return cell;
+}
+
 function renderMeasurementRecords(force = false) {
   const rows = history.slice(-20).reverse();
   // A bounded buffer can gain a same-timestamp gap without changing length.
@@ -440,28 +457,33 @@ function renderMeasurementRecords(force = false) {
   set('measurement-note', '최근 10분 이 탭 기록 ' + history.length + '개 · 화면은 최근 20개, JSON은 보관 중인 전체(최대 120개) · 계정/보안 로그 제외');
   if (!rows.length) {
     const row = document.createElement('tr'), cell = document.createElement('td');
+    row.setAttribute('role', 'row'); cell.setAttribute('role', 'cell');
     cell.colSpan = 5; cell.textContent = '관측 기록 없음 · 예시 수치를 채우지 않습니다.';
     row.append(cell); target.append(row); return;
   }
   for (const point of rows) {
-    const row = document.createElement('tr'), stamp = document.createElement('td');
-    stamp.textContent = dateText(new Date(point.time).toISOString());
-    row.append(stamp);
+    const row = document.createElement('tr'), stamp = document.createElement('time');
+    row.setAttribute('role', 'row');
+    stamp.dateTime = new Date(point.time).toISOString();
+    stamp.textContent = dateText(stamp.dateTime);
+    row.append(recordCell('기록 시각', stamp));
     if (!point.metrics) {
       const gap = document.createElement('td'); gap.colSpan = 4;
+      gap.setAttribute('role', 'cell');
       gap.textContent = '관측 중단/실패 구간 · 사용률 0%가 아닙니다.'; row.append(gap);
     } else {
-      for (const key of ['cpu', 'memory', 'disk']) {
-        const metric = point.metrics[key], cell = document.createElement('td');
+      for (const [key, name] of [['cpu', 'CPU'], ['memory', '메모리'], ['disk', '디스크']]) {
+        const metric = point.metrics[key];
         const value = document.createElement('div');
         value.textContent = metric?.status === 'ok' ? metric.value.toFixed(key === 'disk' ? 2 : 1) + ' ' + metric.unit
           : '확인 불가 · ' + reasonText(metric?.reason);
-        const time = document.createElement('time');
+        const time = document.createElement(metric?.measuredAt ? 'time' : 'span');
+        time.className = 'sensor-time';
         if (metric?.measuredAt) { time.dateTime = metric.measuredAt; time.title = metric.measuredAt; }
         time.textContent = metric?.measuredAt ? (metric.status === 'ok' ? '' : '조회 시도 ') + dateText(metric.measuredAt) : '측정 시각 없음';
-        cell.append(value, time); row.append(cell);
+        value.append(time); row.append(recordCell(name, value));
       }
-      const source = document.createElement('td'); source.textContent = 'PC 실측 · Node OS 원천'; row.append(source);
+      row.append(recordCell('출처', 'PC 실측 · Node OS 원천'));
     }
     target.append(row);
   }
@@ -557,21 +579,11 @@ function redrawEvents() {
     const tr = document.createElement('tr');
     tr.setAttribute('role', 'row');
     const eventTime = document.createElement('time'); eventTime.dateTime = row.at; eventTime.textContent = dateText(row.at);
-    const cells = [eventTime, row.kind === 'xdr' ? 'XDR' : '접속', row.id, row.summary || '요약 없음', row.appId || '확인 불가'];
-    for (let i = 0; i < cells.length; i++) {
-      const td = document.createElement('td');
-      td.setAttribute('role', 'cell');
-      const label = document.createElement('span');
-      label.className = 'event-column-label'; label.setAttribute('aria-hidden', 'true'); label.textContent = labels[i];
-      td.append(label);
-      if (i === 0) td.append(cells[i]);
-      else if (i === 1) {
-        const tag = document.createElement('span'); tag.className = 'event-tag' + (row.kind === 'xdr' ? ' xdr' : ''); tag.textContent = cells[i]; td.append(tag);
-      } else {
-        const value = document.createElement('span'); value.textContent = cells[i]; td.append(value);
-      }
-      tr.append(td);
-    }
+    const tag = document.createElement('span');
+    tag.className = 'event-tag' + (row.kind === 'xdr' ? ' xdr' : '');
+    tag.textContent = row.kind === 'xdr' ? 'XDR' : '접속';
+    const values = [eventTime, tag, row.id, row.summary || '요약 없음', row.appId || '확인 불가'];
+    tr.append(...values.map((value, i) => recordCell(labels[i], value)));
     body.append(tr);
   }
 }

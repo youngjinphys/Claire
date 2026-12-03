@@ -45,37 +45,66 @@ const outcomeLabel = status => ({
   verified:'HTTP 일치',failed:'응답 불일치',inconclusive:'판정 보류',unrun:'미실행'
 })[status] || '미실행';
 const outcomes = ['verified','failed','inconclusive','unrun'];
-const optionalText = value => value == null || typeof value === 'string';
+const isText = value => typeof value === 'string';
+const nullableText = pattern => value => value === null || (isText(value) && pattern.test(value));
+
+// The download preserves the whole accepted snapshot. Validate every present
+// field against the v1 producer, including its explicit limits on live evidence.
+function publicFields(fields) {
+  return object => object !== null && typeof object === 'object' && !Array.isArray(object)
+    && Object.entries(object).every(([key,value]) => {
+      if (!Object.hasOwn(fields,key)) return false;
+      const rule = fields[key];
+      return typeof rule === 'function' ? rule(value) : value === rule;
+    });
+}
+
+const publicSnapshot = publicFields({
+  schema:'aleph.operations.snapshot.v1',
+  target:nullableText(/^https:\/\/[a-z0-9.-]+$/iu), deployCommit:nullableText(/^[a-f0-9]{40}$/iu),
+  policy:publicFields({source:'student_decider_code', rules:value=>Array.isArray(value) && value.every(isText),
+    liveEngineDecisions:null, verifiedByEngine:false}),
+  detection:publicFields({source:'student_detector_code', rule:'burst_read', condition:isText, eventCount:null, liveEventObserved:false}),
+  revocation:publicFields({source:'ALEPH_SDP_engine_not_connected_to_snapshot', executed:null, effectiveAt:null}),
+  recovery:publicFields({verifiedBackupVersion:null, restoredVersion:null, readbackVerified:false, liveRestored:false}),
+  verdict:publicFields({stagesVerified:0, stagesRequired:12, attackTypesVerified:0, attackTypesRequired:41,
+    officialJudgeEvidence:false, complete:false}),
+  summary:publicFields({verified:Number.isSafeInteger, failed:Number.isSafeInteger, inconclusive:Number.isSafeInteger,
+    unrun:Number.isSafeInteger, observed:Number.isSafeInteger, httpCount:Number.isSafeInteger}),
+  records:Array.isArray,
+});
+
+const publicRecord = publicFields({
+  id:isText, stage:value=>Number.isInteger(value) && value>=1 && value<=12,
+  mode:value=>value==='normal' || value==='forbidden', method:'GET', path:isText, expected:isText,
+  httpStatus:value=>value===null || (Number.isInteger(value) && value>=100 && value<=599),
+  requestId:nullableText(/^[A-Za-z0-9:._-]{1,160}$/u), errorCode:nullableText(/^[A-Z][A-Z0-9_]{2,63}$/u),
+  checkedAt:value=>value===null || (isText(value) && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/u.test(value) && Number.isFinite(Date.parse(value))),
+  outcome:value=>outcomes.includes(value), source:isText,
+});
 
 function validateSnapshot(body) {
-  if (body?.schema !== 'aleph.operations.snapshot.v1'
-      || !Array.isArray(body.records) || !Array.isArray(body.policy?.rules)
-      || !body.policy.rules.every(rule => typeof rule === 'string')
-      || typeof body.detection?.condition !== 'string' || !body.revocation || !body.recovery
-      || !body.summary || body.verdict?.attackTypesRequired !== 41
-      || body.verdict?.stagesRequired !== 12
-      || !Number.isSafeInteger(body.verdict.stagesVerified)
-      || !Number.isSafeInteger(body.verdict.attackTypesVerified)
-      || !optionalText(body.target) || !optionalText(body.deployCommit)
-      || !optionalText(body.recovery.restoredVersion)) {
+  if (!publicSnapshot(body) || !body.schema || !body.records || !body.policy?.rules
+      || typeof body.detection?.condition !== 'string' || !body.revocation || !body.recovery || !body.summary
+      || body.verdict?.stagesVerified !== 0 || body.verdict.attackTypesVerified !== 0
+      || body.verdict.stagesRequired !== 12 || body.verdict.attackTypesRequired !== 41) {
     throw Error('INVALID_EVIDENCE_CONTRACT');
   }
   const counts = {verified:0,failed:0,inconclusive:0,unrun:0,httpCount:0};
   const ids = new Set();
   for (const record of body.records) {
-    if (typeof record?.id !== 'string' || ids.has(record.id)
-        || !outcomes.includes(record.outcome) || typeof record.method !== 'string'
-        || typeof record.path !== 'string'
-        || !optionalText(record.requestId) || !optionalText(record.checkedAt)
-        || !optionalText(record.errorCode)
-        || (record.httpStatus != null && !Number.isInteger(record.httpStatus))) {
+    if (!publicRecord(record) || !record.id || ids.has(record.id) || !record.outcome || !record.method || !record.path
+        || (record.source !== undefined && record.source !== (record.httpStatus == null ? 'not_observed' : 'server_http_response'))
+        || (record.outcome === 'verified' && record.httpStatus == null)
+        || (record.outcome === 'unrun' && record.httpStatus != null)) {
       throw Error('INVALID_EVIDENCE_CONTRACT');
     }
     ids.add(record.id);
     counts[record.outcome]++;
-    if (Number.isInteger(record.httpStatus)) counts.httpCount++;
+    if (record.httpStatus != null) counts.httpCount++;
   }
-  if (!Object.entries(counts).every(([key,value]) => value === body.summary[key])) {
+  if (!Object.entries(counts).every(([key,value]) => value === body.summary[key])
+      || (body.summary.observed !== undefined && body.summary.observed !== body.records.length - counts.unrun)) {
     throw Error('SERVER_RECORD_COUNT_MISMATCH');
   }
 }

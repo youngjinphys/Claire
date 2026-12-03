@@ -21,9 +21,8 @@ const vulnerabilities = section(appSource, 'function cancelVulnerabilities(', 'f
 const deviceRequest = section(deviceSource, '  async function deviceRequest(', '  async function status(');
 const readHttpJson = section(pageSource, '    const readHttpJson =', '    const discardResponse =');
 const operationsRefresh = section(operationsSource, '  async function refresh(){', '  const updateChart=');
-const validateSnapshot = Function('outcomes', 'optionalText',
-  section(operationsSource, 'function validateSnapshot(', 'function dataCell(') + '; return validateSnapshot;')(
-  ['verified', 'failed', 'inconclusive', 'unrun'], value => value == null || typeof value === 'string');
+const validateSnapshot = Function(
+  section(operationsSource, 'const outcomes =', 'function dataCell(') + '; return validateSnapshot;')();
 
 const build = (source, values) => Function(...Object.keys(values), source)(...Object.values(values));
 
@@ -74,7 +73,7 @@ function streamResponse(data, status, after, afterHeaders = false) {
 function transportFixture(kind, {boundary = null, denied = false, duringValidation = false} = {}) {
   const time = clock(), caller = new AbortController();
   let signal, cancel, parsed = false, boundaryRan = false, api;
-  const data = kind === 'operations' ? operationsSnapshot([])
+  const data = kind === 'operations' ? operationsSnapshot([{id:'anonymous_notes', outcome:'verified', httpStatus:401}])
     : kind === 'app' ? denied
       ? {ok: false, error: {code: 'FIXTURE_DENIED', message: 'Fixture denial'}, meta: {mode: 'connected'}}
       : {ok: true, data: {fixture: true}, meta: {mode: 'connected'}}
@@ -189,7 +188,11 @@ for (const kind of ['app', 'device', 'inline', 'operations']) {
     if (kind === 'app') assert.deepEqual(result.value.data, {fixture: true});
     else if (kind === 'device') assert.deepEqual(result.value, {fixture: true});
     else if (kind === 'inline') assert.deepEqual(result.value.data, {fixture: true});
-    else assert.equal(fixture.rendered.length, 1);
+    else {
+      assert.equal(fixture.rendered.length, 1);
+      assert.equal(fixture.rendered[0].summary.httpCount, 1);
+      assert.equal(fixture.rendered[0].records[0].httpStatus, 401);
+    }
     fixture.assertCleanup();
   });
 }

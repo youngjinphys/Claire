@@ -85,6 +85,43 @@ test('a valid module enables local controls without initiating native login or A
   assert.equal(x.fetches,0);assert.equal(x.timers.size,0);
 });
 
+test('a growing student slot keeps an already visible, still owned keyboard control on screen', async () => {
+  const x = await fixture();
+  const { document, window, Node } = x.context;
+  Node.DOCUMENT_POSITION_FOLLOWING = 4;
+  const slot = x.node('student-status'), active = new Element(), other = new Element();
+  let before, after, keyboard, moved, follows, scroll;
+  window.innerHeight = 800;
+  window.scrollBy = options => { scroll = options.top; };
+  window.getComputedStyle = () => ({ outlineWidth: '2px', outlineOffset: '3px' });
+  slot.contains = () => false;
+  slot.compareDocumentPosition = () => follows ? Node.DOCUMENT_POSITION_FOLLOWING : 0;
+  slot.replaceChildren = () => { if (moved) document.activeElement = other; };
+  active.matches = () => keyboard;
+  for (const scenario of [
+    [100, 1200, true, false, true, 1100],
+    [100, -80, true, false, true, -180],
+    [100, 753, true, false, true, 653],
+    [100, 140, true, false, true, 0],
+    [-80, 1200, true, false, true, 0],
+    [100, 1200, false, false, true, 0],
+    [100, 1200, true, true, true, 0],
+    [100, 1200, true, false, false, 0],
+  ]) {
+    let expected;
+    [before, after, keyboard, moved, follows, expected] = scenario;
+    let reads = 0; scroll = 0;
+    document.activeElement = active;
+    active.getBoundingClientRect = () => {
+      const top = reads++ ? after : before;
+      return { top, bottom: top + 44 };
+    };
+    vm.runInContext("renderStudent('status')", x.context);
+    assert.equal(scroll, expected);
+    assert.equal(document.activeElement, moved ? other : active);
+  }
+});
+
 for(const failure of ['rejected','stalled'])test(`${failure} student import ends with explicit reload guidance and never initializes late`,async()=>{
   const pending=deferred();let created=0;
   const x=await fixture(()=>Promise.resolve(connectionModule),()=>failure==='rejected'?Promise.reject(Error('PRIVATE_STUDENT_ERROR')):pending.promise);

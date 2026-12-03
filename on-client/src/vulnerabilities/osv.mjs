@@ -10,8 +10,11 @@ const version = value => {
   return !prerelease || prerelease.split('.').every(part => !/^\d+$/.test(part) || part === '0' || !part.startsWith('0'));
 };
 function installedName(path) {
-  if (typeof path !== 'string' || !path.includes('node_modules/') || /\\/.test(path) || path.split('/').some(part => ['.', '..', ''].includes(part))) return null;
-  const candidate = path.split('node_modules/').at(-1);
+  if (typeof path !== 'string' || path.includes('\\')) return null;
+  const parts = path.split('/');
+  const directory = parts.lastIndexOf('node_modules');
+  if (directory < 0 || parts.some(part => ['.', '..', ''].includes(part))) return null;
+  const candidate = parts.slice(directory + 1).join('/');
   return npmName(candidate) ? candidate : null;
 }
 function registryTarballMatches(resolved, name, installedVersion) {
@@ -52,6 +55,13 @@ const safeCursor = value => typeof value === 'string' && value.length > 0 && val
 const validFinding = finding => plain(finding) && typeof finding.id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/.test(finding.id)
   && typeof finding.modified === 'string' && finding.modified.length <= 40
   && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(finding.modified) && Number.isFinite(Date.parse(finding.modified));
+function isLaterModification(candidate, previous) {
+  const milliseconds = Date.parse(candidate) - Date.parse(previous);
+  if (milliseconds !== 0) return milliseconds > 0;
+  // Date.parse normalizes the offset but discards precision beyond milliseconds.
+  const fraction = stamp => (/\.(\d+)/.exec(stamp)?.[1] ?? '').padEnd(9, '0');
+  return fraction(candidate) > fraction(previous);
+}
 const limitsValid = (timeoutMs, maxPages, maxResponseBytes) => Number.isInteger(timeoutMs) && timeoutMs > 0 && timeoutMs <= 120000
   && Number.isInteger(maxPages) && maxPages > 0 && maxPages <= 100 && Number.isInteger(maxResponseBytes) && maxResponseBytes > 0 && maxResponseBytes <= 10485760;
 
@@ -130,7 +140,7 @@ export function createOsvClient({ endpoint = OSV_QUERY_BATCH_URL, allowLoopbackH
               if (!valid) { state.finished = true;continue; }
               for (const finding of row.vulns ?? []) {
                 check();const existing = state.findings.get(finding.id);
-                if (!existing || Date.parse(finding.modified) > Date.parse(existing.modified)) state.findings.set(finding.id,{id:finding.id,modified:finding.modified});
+                if (!existing || isLaterModification(finding.modified, existing.modified)) state.findings.set(finding.id,{id:finding.id,modified:finding.modified});
               }
               check();const cursor = row.next_page_token;
               if (cursor) {

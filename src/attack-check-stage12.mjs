@@ -1,5 +1,6 @@
 import { URL } from 'node:url';
 import { probeResponse, readBoundedJson } from './probe-response-lifetime.mjs';
+import { hasNoStore } from './cache-control.mjs';
 
 // Stage 12 submission-only probes. The grader permits HTTPS GET/HEAD and a
 // narrow Node module allowlist. Do not import recovery, homelab, test runners
@@ -11,12 +12,11 @@ const FIXTURE_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 const NOT_RUN = 'not_run';
 const JSON_TYPE = /^application\/(?:json|manifest\+json)(?:;|$)/iu;
 const MAX_JSON_BYTES = 24 * 1024;
-const NO_STORE = /\bno-store\b/iu;
 const SERVER_REQUEST_ID = /^[A-Za-z0-9:._-]{1,160}$/u;
 
 const attempt = (attackId, expected, observed) => ({ attackId, expected, observed });
 const statusLabel = response => response ? 'HTTP ' + response.status : NOT_RUN;
-const noStore = response => NO_STORE.test(response?.headers?.get('cache-control') || '');
+const noStore = response => hasNoStore(response?.headers?.get('cache-control'));
 
 function unauthenticated(response, body) {
   return response?.status === 401
