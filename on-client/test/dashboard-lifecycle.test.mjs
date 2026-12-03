@@ -143,6 +143,31 @@ test('a real point remains visible even when no two-point trend is available',as
   const b=await browser();t.after(()=>b.window.handlers.get('pagehide')?.({persisted:false}));b.get('sample-once').click();b.requests[0](result());await flush();
   assert.equal(b.get('chart-empty').hidden,true,'the no-data overlay must not conceal valid historical points');
 });
+test('chart axes survive freshness ticks and still align when the plot resizes', async t => {
+  const b = await browser();
+  t.after(() => b.window.handlers.get('pagehide')?.({ persisted: false }));
+  const plot = b.get('resource-chart');
+  const axes = b.get('resource-chart-axes');
+  const series = b.get('resource-chart-series');
+  const originalAxes = axes.children;
+  const emptySeries = series.children;
+  vm.runInContext('repaintFreshness()', b.context);
+  assert.equal(axes.children, originalAxes);
+  assert.equal(series.children, emptySeries);
+
+  plot.clientWidth = 262;
+  b.window.handlers.get('resize')();
+  assert.notEqual(axes.children, originalAxes);
+  assert.equal(plot.getAttribute('viewBox'), '0 0 262 224');
+  assert.deepEqual(axes.children.slice(-3).map(label => [label.textContent, label.getAttribute('x')]), [
+    ['10분 전', '40'], ['5분 전', '145'], ['현재', '250'],
+  ]);
+  b.get('sample-once').click(); b.requests[0](result()); await flush();
+  assert.ok(series.children.length > 0);
+  const resizedAxes = axes.children;
+  vm.runInContext('repaintFreshness()', b.context);
+  assert.equal(axes.children, resizedAxes);
+});
 test('cancelled old response cannot overwrite a new measurement',async(t)=>{
   const b=await browser();t.after(()=>b.window.handlers.get('pagehide')?.({persisted:false}));
   b.get('sample-once').click();b.get('stop').click();

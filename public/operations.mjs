@@ -117,10 +117,9 @@ function createChart(onFilter) {
     const hit=element('rect',{x:x-20,y:30,width:112,height:200,fill:'transparent','pointer-events':'all','aria-hidden':'true'});
     const rect=element('rect',{class:'chart-bar',x,width:72,fill:colors[i],rx:2});
     const value=element('text',{class:'chart-value',x:x+36,fill:colors[i],'text-anchor':'middle','font-size':'13','font-family':'monospace'});
+    const label=element('text',{class:'chart-label',x:x+36,y:216,fill:'#9daeb6','text-anchor':'middle','font-size':'12'},labels[i]);
     const title=element('title');
-    g.append(hit,rect,value);
-    g.append(element('text',{class:'chart-label',x:x+36,y:216,fill:'#9daeb6','text-anchor':'middle','font-size':'12'},labels[i]));
-    g.append(title);
+    g.append(hit,rect,label,' ',value,title);
     g.addEventListener('focus',()=>{
       if (!g.matches(':focus-visible')) return;
       const bounds=g.getBoundingClientRect();
@@ -150,7 +149,7 @@ function createChart(onFilter) {
     ticks.forEach((tick,j)=>{tick.textContent=String(Math.round(max*j/4));});
     bars.forEach(({g,rect,value,title},i)=>{
       const count=total[i], h=count/max*124, y=181-h;
-      g.setAttribute('aria-label',labels[i]+' '+count+'건 — 표 필터 적용');
+      g.setAttribute('aria-label',labels[i]+' '+count+' — 표 필터 적용');
       rect.setAttribute('y',y);rect.setAttribute('height',h);
       value.setAttribute('y',Math.max(13,y-12));value.textContent=String(count);
       title.textContent=labels[i]+' '+count+'건 · 선택하면 증적 표를 필터링';
@@ -216,6 +215,10 @@ export function initOperations({getToken=()=>null,getDeviceProof=()=>null,reques
       table.append(row);
     }
     count.textContent=filtered.length+' / '+cases.length+' 항목 · 현재 배포만 관측';
+  }
+  function applyFilters() {
+    rows();
+    scroller.scrollTop=0;
   }
   function showRecords(records){
     const root=byId('ops-records');
@@ -349,13 +352,13 @@ export function initOperations({getToken=()=>null,getDeviceProof=()=>null,reques
     },0);
   }
   const updateChart=createChart((value,keyboard)=>{
-    stage.value='all';kind.value='all';outcome.value=value;rows();
+    stage.value='all';kind.value='all';outcome.value=value;applyFilters();
     const target=byId(keyboard?'evidence-title':'evidence');
     if (keyboard) target.focus?.({preventScroll:true});
     target.scrollIntoView({block:'start',behavior:keyboard?'instant':'auto'});
   });
   const paintChart=()=>updateChart({records:snapshot?.records||[]});
-  for(const item of [stage,kind,outcome])item.addEventListener('change',rows);
+  for(const item of [stage,kind,outcome])item.addEventListener('change',applyFilters);
   button.addEventListener('click',()=>{
     if(button.getAttribute('aria-disabled')!=='true')scheduleRefresh();
   });
@@ -377,7 +380,7 @@ export function initOperations({getToken=()=>null,getDeviceProof=()=>null,reques
       if(url)setTimeout(()=>{try{URL.revokeObjectURL(url);}catch{}},5000);
     }
   });
-  byId('ops-reset').addEventListener('click',()=>{stage.value='all';kind.value='all';outcome.value='all';rows();});
+  byId('ops-reset').addEventListener('click',()=>{stage.value='all';kind.value='all';outcome.value='all';applyFilters();});
   window.addEventListener('aleph:session',()=>scheduleRefresh());
   // Cancellation must work in either capture or registration order. A
   // listener that announced a session change earlier can only queue work.

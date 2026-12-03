@@ -69,10 +69,10 @@ let accessController = null;
 let vulnerabilitiesController = null;
 let vulnerabilitiesGeneration = 0;
 let vulnerabilitiesView = null;
-const explainControllers = new Map();
-
 const explainSlots = new Map();
+let explanationRequest = null;
 let aiConnectionController = null;
+let aiConnectionSource = null;
 let aiConnectionGeneration = 0;
 let explanationGeneration = 0;
 let studentView = null;
@@ -208,6 +208,18 @@ function el(tag, props = {}, children = []) {
 
 function setChildren(target, ...children) {
   target.replaceChildren(...children.filter((c) => c != null && c !== false));
+}
+
+function setRequestPending(button, pending) {
+  if (pending) button.setAttribute('aria-disabled', 'true');
+  else button.removeAttribute('aria-disabled');
+}
+
+function setCancelAvailable(id, available, source) {
+  const cancel = $(id);
+  // Give focus back only when this control is about to become unavailable.
+  if (!available && document.activeElement === cancel) source.focus();
+  cancel.disabled = !available;
 }
 
 function formatTime(value) {
@@ -490,7 +502,11 @@ function setupNav() {
 function renderAiConnection() {
   const target = $('ai-connection-result'), resource = state.aiConnection;
   target.dataset.state = resource.status;
-  $('ai-check-cancel').disabled = resource.status !== 'loading';
+  const pending = resource.status === 'loading';
+  const start = $('ai-check');
+  setRequestPending(start, pending);
+  setRequestPending($('ai-connect-check'), pending);
+  setCancelAvailable('ai-check-cancel', pending, aiConnectionSource?.hidden ? start : aiConnectionSource || start);
   if (resource.status === 'idle') setChildren(target, stateBox('empty', 'AI 연결 점검 전입니다. 설정값 존재는 이용 권한 확인이 아닙니다.'));
   else if (resource.status === 'loading') setChildren(target, stateBox('loading', '현재 로그인으로 AI 모델 응답을 점검하는 중…'));
   else if (resource.status === 'error') setChildren(target, stateBox('error', `${resource.error.code}: ${resource.error.message}`));
@@ -510,13 +526,15 @@ function cancelAiCheck({ reset = false } = {}) {
   aiConnectionController = null;
   state.aiConnection = reset ? { status: 'idle' } : safeAiFailure({ error: { code: 'CANCELLED' } });
   renderAiConnection();
+  aiConnectionSource = null;
 }
 
-async function checkAiConnection() {
+async function checkAiConnection(source) {
+  if (aiConnectionController) return;
   const gen = generation, requestGen = ++aiConnectionGeneration;
-  if (aiConnectionController) aiConnectionController.abort();
   const controller = new AbortController();
   aiConnectionController = controller;
+  aiConnectionSource = source;
   state.aiConnection = { status: 'loading' };
   renderAiConnection();
   try {
@@ -525,7 +543,13 @@ async function checkAiConnection() {
     const data = result.ok ? validAiCheck(result.data, result.meta) : null;
     state.aiConnection = data ? { status: 'ok', data, meta: result.meta } : safeAiFailure(result.ok ? null : result);
     renderAiConnection();
-  } finally { controller.abort(); if (aiConnectionController === controller) aiConnectionController = null; }
+  } finally {
+    controller.abort();
+    if (aiConnectionController === controller) {
+      aiConnectionController = null;
+      aiConnectionSource = null;
+    }
+  }
 }
 
 // ---------- AI 연결(17단계 연결 절차) ----------
@@ -824,7 +848,10 @@ async function copyDiagnostics() {
 function renderVulnerabilities() {
   if (!vulnerabilitiesView) vulnerabilitiesView = createVulnerabilitiesView({ document });
   setChildren($('vulnerabilities-result'), vulnerabilitiesView.render(state.vulnerabilities));
-  $('vulnerabilities-cancel').disabled = state.vulnerabilities.status !== 'loading';
+  const pending = state.vulnerabilities.status === 'loading';
+  const start = $('vulnerabilities-load');
+  setRequestPending(start, pending);
+  setCancelAvailable('vulnerabilities-cancel', pending, start);
   renderStudent('vulnerabilities');
 }
 
@@ -845,8 +872,8 @@ function cancelVulnerabilities() {
 }
 
 async function loadVulnerabilities() {
+  if (vulnerabilitiesController) return;
   const gen = generation, requestGen = ++vulnerabilitiesGeneration;
-  if (vulnerabilitiesController) vulnerabilitiesController.abort();
   const controller = new AbortController();
   vulnerabilitiesController = controller;
   state.vulnerabilities = { status: 'loading' };
@@ -1048,18 +1075,25 @@ function renderEventItem(event, meta) {
   ]);
 }
 
+function releaseExplanationRequest() {
+  const request = explanationRequest;
+  explanationRequest = null;
+  if (request) setRequestPending(request.button, false);
+  return request;
+}
+
 async function requestExplain(event, button) {
-  clearAction();
+  if (explanationRequest?.button === button) return;
   const gen = generation;
   const slot = explainSlots.get(event.id);
   if (!slot) return;
+  clearAction();
   const requestGen = ++explanationGeneration;
-  for (const active of explainControllers.values()) active.abort();
-  explainControllers.clear();
+  releaseExplanationRequest()?.controller.abort();
   for (const previousSlot of explainSlots.values()) setChildren(previousSlot);
   const controller = new AbortController();
-  explainControllers.set(event.id, controller);
-  button.disabled = true;
+  explanationRequest = { controller, button };
+  setRequestPending(button, true);
   const safeEvent = safeEventForAi(event) ? structuredClone(event) : null;
   state.selectedExplanation = { event: safeEvent, resource: { status: 'loading' } };
   renderStudent('explanation');
@@ -1088,21 +1122,22 @@ async function requestExplain(event, button) {
     setChildren(slot, renderExplanation(explanation, event, result.meta));
     renderStudent('explanation');
   } finally {
-    if (explainControllers.get(event.id) === controller) explainControllers.delete(event.id);
-    if (document.body.contains(button)) button.disabled = false;
-    if (requestGen === explanationGeneration) $('ai-explanation-cancel').disabled = true;
+    if (explanationRequest?.controller === controller) {
+      releaseExplanationRequest();
+      setCancelAvailable('ai-explanation-cancel', false, button);
+    }
   }
 }
 
 function cancelExplanation({ reset = false } = {}) {
   clearAction();
   ++explanationGeneration;
-  for (const controller of explainControllers.values()) controller.abort();
-  explainControllers.clear();
+  const request = releaseExplanationRequest();
+  request?.controller.abort();
   for (const slot of explainSlots.values()) setChildren(slot);
   const event = reset ? null : state.selectedExplanation.event;
   state.selectedExplanation = { event, resource: reset ? { status: 'idle' } : safeAiFailure({ error: { code: 'CANCELLED' } }) };
-  $('ai-explanation-cancel').disabled = true;
+  setCancelAvailable('ai-explanation-cancel', false, !reset && request ? request.button : $('refresh'));
   if (!reset && event && explainSlots.has(event.id)) setChildren(explainSlots.get(event.id), stateBox('error', AI_MESSAGES.CANCELLED));
   renderStudent('explanation');
 }
@@ -1368,8 +1403,6 @@ async function loadResource(key, gen, signal) {
 function cancelInteractive() {
   if (accessController) accessController.abort();
   accessController = null;
-  for (const controller of explainControllers.values()) controller.abort();
-  explainControllers.clear();
   cancelAiCheck({ reset: true });
   cancelExplanation({ reset: true });
   state.access = { status: 'idle' };
@@ -1415,7 +1448,7 @@ function init() {
   $('diag-copy').addEventListener('click', () => copyDiagnostics());
   $('vulnerabilities-load').addEventListener('click', () => loadVulnerabilities());
   $('vulnerabilities-cancel').addEventListener('click', () => cancelVulnerabilities());
-  $('ai-check').addEventListener('click', () => checkAiConnection());
+  $('ai-check').addEventListener('click', event => checkAiConnection(event.currentTarget));
   $('ai-check-cancel').addEventListener('click', () => cancelAiCheck());
   $('ai-explanation-cancel').addEventListener('click', () => cancelExplanation());
   $('action-confirm').addEventListener('click', () => executeAction());
@@ -1425,7 +1458,7 @@ function init() {
   $('ai-connect-finish').addEventListener('click', () => { if (aiConnect) aiConnect.finish(); });
   $('ai-connect-status').addEventListener('click', () => { if (aiConnect) aiConnect.refresh(); });
   $('ai-connect-cancel').addEventListener('click', () => { if (aiConnect) aiConnect.cancel(); });
-  $('ai-connect-check').addEventListener('click', () => checkAiConnection());
+  $('ai-connect-check').addEventListener('click', event => checkAiConnection(event.currentTarget));
   $('ai-connect-help').addEventListener('click', () => showConnectHelp());
   $('ai-connect-help-copy').addEventListener('click', () => copyConnectHelp());
   $('native-login-start').addEventListener('click', () => { if (nativeLogin) nativeLogin.start(); });

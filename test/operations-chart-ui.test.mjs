@@ -60,8 +60,8 @@ test('chart totals match the 22 ledger rows rather than the five API probes',asy
   assert.equal(node('evidence-body').children.length,22);
   assert.equal(node('outcomes-chart').getAttribute('aria-label'),'HTTP 일치 2건, 불일치 0건, 보류 1건, 미실행 19건');
   assert.deepEqual(bars().map(bar=>bar.getAttribute('aria-label')),[
-    'HTTP 일치 2건 — 표 필터 적용','불일치 0건 — 표 필터 적용',
-    '보류 1건 — 표 필터 적용','미실행 19건 — 표 필터 적용',
+    'HTTP 일치 2 — 표 필터 적용','불일치 0 — 표 필터 적용',
+    '보류 1 — 표 필터 적용','미실행 19 — 표 필터 적용',
   ]);
   // The summary metrics continue to count the API probes, including deployment manifest.
   assert.equal(node('metric-observed').textContent,'4');

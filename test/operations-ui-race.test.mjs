@@ -13,7 +13,7 @@ class Element extends EventTarget {
     const classes=new Set();
     this.classList={add:value=>classes.add(value),remove:value=>classes.delete(value),contains:value=>classes.has(value)};
   }
-  append(...items){for(const item of items){item.parent=this;this.children.push(item);}}
+  append(...items){for(const item of items){if(typeof item==='string'){this.textContent+=item;continue;}item.parent=this;this.children.push(item);}}
   remove(){if(this.parent)this.parent.children=this.parent.children.filter(item=>item!==this);}
   click(){this.dispatchEvent(new Event('click'));}
   replaceChildren(...items){this.children=[...items];}

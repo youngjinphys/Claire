@@ -191,11 +191,21 @@ export function createAuthHandler({
       let result;
       try { result = await supabase.auth.signInWithPassword({email, password: body.password}); }
       catch { return response.status(503).json({ error: 'AUTH_BACKEND_UNAVAILABLE' }); }
+      const error = result?.error;
       const session = result?.data?.session;
-      const success = !result?.error && session?.access_token && session?.refresh_token;
-      try { await guard().record(admission, Boolean(success)); }
+      const success = !error && typeof session?.access_token === 'string' && session.access_token.length > 0
+        && typeof session.refresh_token === 'string' && session.refresh_token.length > 0;
+      const denialCode = isAuthApiError(error) && error.status === 400 ? error.code : null;
+      if (!success && denialCode !== 'invalid_credentials') {
+        // Supabase returns transport errors in the same response slot as
+        // credential rejections. Only the provider's credential verdict is
+        // failure evidence for XDR. The admission attempt is already counted.
+        if (denialCode === 'email_not_confirmed' || denialCode === 'user_banned')
+          return response.status(401).json({ error: 'LOGIN_FAILED' });
+        return response.status(503).json({ error: 'AUTH_BACKEND_UNAVAILABLE' });
+      }
+      try { await guard().record(admission, success); }
       catch { return response.status(503).json({ error: 'AUTH_RISK_GUARD_UNAVAILABLE' }); }
-      // Never forward arbitrary provider error strings or verbose account existence hints.
       if (!success) return response.status(401).json({ error: 'LOGIN_FAILED' });
       if (generation) {
         try { generation.write(response, existingCookies, issueGeneration, { token: session.refresh_token }); }

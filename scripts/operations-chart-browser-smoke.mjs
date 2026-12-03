@@ -183,7 +183,7 @@ async function main(){
     await cmd('Page.addScriptToEvaluateOnNewDocument',{source:operationsRequestTraceSource(origin)});
     await cmd('Network.setBypassServiceWorker',{bypass:true});
     await cmd('Fetch.enable',{patterns:[{urlPattern:'*'}]});
-    const names=['verified','failed','inconclusive','unrun'];let pointerChecks=0,keyboardChecks=0,tabFrames=0;
+    const names=['verified','failed','inconclusive','unrun'];let pointerChecks=0,keyboardChecks=0,tabFrames=0,ledgerFilterFrames=0;
     for(const width of [320,1440]){
       current=initial;
       await cmd('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});
@@ -297,6 +297,34 @@ async function main(){
         })()`);
         assert.ok(frames.every(Boolean),'each frame exposes the new keyboard focus');
       }
+      const filterScrollFrames=await evaluate(`(async()=>{
+        const wrap=document.getElementById('evidence-scroll');
+        const reset=document.getElementById('ops-reset');
+        const state=document.getElementById('filter-state');
+        const actions=[
+          ['select',()=>{state.value='unrun';state.dispatchEvent(new Event('change'));}],
+          ['reset',()=>reset.click()],
+          ['chart',()=>document.querySelectorAll('.bar-column')[3].dispatchEvent(new MouseEvent('click'))],
+        ];
+        const checks=[];
+        for(const [action,trigger] of actions){
+          wrap.scrollTop=wrap.scrollHeight;
+          const before=wrap.scrollTop;
+          trigger();
+          const frames=[];
+          for(let index=0;index<6;index++){
+            await new Promise(requestAnimationFrame);
+            frames.push(wrap.scrollTop);
+          }
+          checks.push({action,before,frames});
+        }
+        return checks;
+      })()`);
+      for(const {action,before,frames} of filterScrollFrames){
+        assert.ok(before>0,`${width}px ledger scrolled before ${action}`);
+        assert.deepEqual(frames,Array(6).fill(0),`${width}px ledger at first result after ${action}`);
+        ledgerFilterFrames+=frames.length;
+      }
       await evaluate("document.querySelector('#filter-state').value='failed';document.querySelector('#filter-state').dispatchEvent(new Event('change'))");
       assert.match(await evaluate("document.querySelector('#evidence-body').textContent"),/조건에 맞는 항목이 없습니다/);
       await observed("document.getElementById('evidence-scroll').tabIndex===-1",'empty ledger has no unnecessary tab stop');
@@ -320,7 +348,7 @@ async function main(){
       // A response updates the same controls; exercise a formerly-zero bar again.
       await evaluate("window.__chartQaFirst=document.querySelector('#outcomes-chart .bar-column');window.__chartQaFirst.focus()");
       current=refreshed;await evaluate("document.getElementById('ops-refresh').click()");
-      await observed("document.querySelector('#outcomes-chart .bar-column').getAttribute('aria-label').includes('1건')",'refreshed snapshot');
+      await observed("document.querySelector('#outcomes-chart .bar-column').getAttribute('aria-label')==='HTTP 일치 1 — 표 필터 적용'",'refreshed snapshot');
       assert.equal(await evaluate("document.activeElement===window.__chartQaFirst && document.querySelector('#outcomes-chart .bar-column')===window.__chartQaFirst"),true,'focus retained');
       await click(109,100,'verified',false);
       if(width===320){
@@ -505,6 +533,7 @@ async function main(){
     assert.equal(moduleRecoveryChecks,2,'module evaluation rejection and real loader deadline exercised');
     console.log(`PASS chart browser: ${pointerChecks} synthetic mouse/touch positions, ${keyboardChecks} chart activations, 16 help toggles, 60 focus frames, 320/1440px, invalid response, previous export and retry.`);
     console.log(`PASS portal keyboard navigation: ${tabFrames} first-frame focus outlines across navigation, metric help, chart and filters.`);
+    console.log(`PASS ledger position: ${ledgerFilterFrames} first-result frames across select, reset and chart filters.`);
     console.log(`PASS request lifecycle: ${controlledCancellations} controlled native pre-header abort, ${knownCancellations.length} exactly correlated cancelled interceptions, ${pageLifecycleChecks} pagehide/restore check, 0 unexpected interception errors.`);
     console.log(`PASS device module recovery: ${moduleRecoveryChecks} visible accessible fallbacks, disabled device actions, locked vault, usable login/operations, actual 10 second deadline and late evaluation without initialization.`);
   }finally{

@@ -17,7 +17,7 @@ async function reachedBeforeCompletion(reached,pending){
     new Promise((_,reject)=>{timer=realSetTimeout(()=>reject(Error('Ownership read was not reached')),1500);})]);}
   finally{realClearTimeout(timer);}
 }
-async function fixture(t,{receipts=true,actionId='device:revoke',virtualTime=true}={}){
+async function fixture(t,{receipts=true,actionId='device:revoke',virtualTime=true,clock=Date.now}={}){
   let monotonic=0;
   if(virtualTime){t.mock.method(performance,'now',()=>monotonic);t.mock.timers.enable({apis:['setTimeout']});}
   const root=mkdtempSync(join(tmpdir(),'alekov-receipt-owner-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
@@ -38,7 +38,7 @@ async function fixture(t,{receipts=true,actionId='device:revoke',virtualTime=tru
     readOwnRevokedReceipt:(...args)=>invoke('readOwnRevokedReceipt',result,...args)};
   if(receipts)engine.readActionReceipt=(...args)=>invoke('readActionReceipt',result,...args);
   const resolveContext=(...args)=>invoke('resolveContext',()=>structuredClone(scope),...args);
-  const service=(timeoutMs=policy.timeoutMs)=>createActionService({engine,resolveContext,databasePath,policy:{...policy,timeoutMs}});
+  const service=(timeoutMs=policy.timeoutMs)=>createActionService({engine,resolveContext,databasePath,policy:{...policy,timeoutMs},clock});
   const safe=service(),prepared=await safe.prepare({eventId:event.id,actionId});assert.equal(prepared.ok,true);
   const input={requestId:prepared.data.requestId,confirmationId:prepared.data.confirmationId};
   assert.equal((await safe.execute(input)).data.status,'pending');
@@ -146,6 +146,60 @@ for(const receipts of [false,true]){
     assert.equal(after.audits.at(-1).code,'ACTION_RESULT_UNVERIFIED');assert.equal(f.calls.executeAction??0,0);
   });
 }
+for(const receipts of [true,false]){
+  const reader=receipts?'readActionReceipt':'readActionResult';
+  test(`${reader}: an unreadable result cannot reset the observed-time ordering`,async t=>{
+    const started=Date.parse('2026-10-01T00:00:00.000Z');
+    let now=started;
+    const f=await fixture(t,{receipts,clock:()=>now});
+    now+=1000;
+    const setResult=(milliseconds,status='succeeded')=>{
+      f.hooks[reader]=fallback=>{
+        const result=fallback();
+        result.observedAt=new Date(started+milliseconds).toISOString();
+        result.status=status;
+        if(status!=='succeeded')result.effect=null;
+        return result;
+      };
+    };
+    setResult(500);
+    const verified=await f.read();
+    assert.equal(verified.data.status,'succeeded');
+
+    f.hooks[reader]=()=>{throw Error('Fixture result unavailable');};
+    const unavailable=await f.read();
+    assert.equal(unavailable.data.status,'unknown');
+    assert.equal(unavailable.data.observation,undefined);
+    const afterUnavailable=f.inspect();
+    assert.equal(afterUnavailable.audits.at(-1).code,'ACTION_RESULT_UNVERIFIED');
+
+    const restarted=f.service();
+    for(const milliseconds of [400,500]){
+      setResult(milliseconds,'pending');
+      const stale=await f.read(restarted);
+      assert.equal(stale.data.status,'unknown');
+      assert.equal(stale.data.superseded,true);
+      assert.equal(stale.data.observation,undefined);
+      assert.deepEqual(f.inspect(),afterUnavailable);
+    }
+
+    setResult(500);
+    const recovered=await f.read();
+    assert.equal(recovered.data.status,'succeeded');
+    assert.deepEqual(recovered.data.observation,verified.data.observation);
+    const afterRecovery=f.inspect();
+    assert.deepEqual((await f.read()).data,recovered.data);
+    assert.deepEqual(f.inspect(),afterRecovery);
+
+    setResult(750);
+    const newer=await f.read();
+    assert.equal(newer.data.status,'succeeded');
+    assert.ok(newer.data.observation.observedAt>recovered.data.observation.observedAt);
+    assert.equal(newer.data.version,recovered.data.version+1);
+    assert.equal(f.calls.executeAction??0,0);
+  });
+}
+
 test('consumed receipt reads allow a changed session while requiring the same current principal',async t=>{
   const f=await fixture(t);f.hooks.resolveContext=fallback=>({...fallback(),sessionId:'new-session',identityVersion:2,engineGeneration:2,sourcePolicyVersion:'policy-v2'});
   const result=await f.read();assert.equal(result.ok,true);assert.equal(result.data.status,'succeeded');assert.equal(f.calls.executeAction??0,0);

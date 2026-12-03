@@ -124,10 +124,12 @@
               <div class="legend" aria-label="차트 계열"><span class="legend-cpu">CPU</span><span class="legend-memory">메모리</span></div>
             </div>
             <div class="chart-frame">
-              <svg id="resource-chart" viewBox="0 0 920 224" role="img" aria-label="최근 10분 CPU 실선·메모리 점선 사용률 차트. 수치·시각은 아래 측정 기록에서 확인." preserveAspectRatio="xMidYMid meet"></svg>
+              <svg id="resource-chart" viewBox="0 0 920 224" role="img" aria-label="최근 10분 CPU 실선·메모리 점선 사용률 차트. 수치·시각은 아래 측정 기록에서 확인." preserveAspectRatio="xMidYMid meet">
+                <g id="resource-chart-axes"></g>
+                <g id="resource-chart-series"></g>
+              </svg>
               <div id="chart-empty" class="chart-empty"><span>관측값이 없습니다. 추이를 비교하려면 유효한 표본이 두 개 이상 필요합니다.</span></div>
             </div>
-            <div class="chart-footer"><span>10분 전</span><span>관측값 단위: % · 세로축 0–100</span><span>현재</span></div>
           </section>
 
           <aside class="panel insight-panel" aria-labelledby="insight-title">
@@ -190,10 +192,10 @@
             </div>
           </div>
           <p id="events-note" class="records-note" role="status" aria-live="polite">조회 전입니다.</p>
-          <div class="table-scroll" tabindex="0" role="region" aria-label="최근 SDP 보안 기록 표 · 가로 스크롤 가능">
-            <table>
-              <thead><tr><th scope="col">발생 시각</th><th scope="col">종류</th><th scope="col">사건 ID</th><th scope="col">요약</th><th scope="col">업무 앱</th></tr></thead>
-              <tbody id="events-body"><tr><td colspan="5">조회 중이거나 연결 상태를 확인할 수 없습니다.</td></tr></tbody>
+          <div class="table-scroll event-table" tabindex="0" role="region" aria-label="최근 SDP 보안 기록 표">
+            <table role="table">
+              <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">발생 시각</th><th scope="col" role="columnheader">종류</th><th scope="col" role="columnheader">사건 ID</th><th scope="col" role="columnheader">요약</th><th scope="col" role="columnheader">업무 앱</th></tr></thead>
+              <tbody id="events-body" role="rowgroup"><tr role="row"><td colspan="5" role="cell">조회 중이거나 연결 상태를 확인할 수 없습니다.</td></tr></tbody>
             </table>
           </div>
         </section>

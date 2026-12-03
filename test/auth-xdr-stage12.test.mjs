@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { AuthApiError, AuthRetryableFetchError } from '@supabase/supabase-js';
 import { createAuthHandler } from '../api/auth.js';
 import { classifyVerifiedLoginFailures, suspiciousAuthInput, validLoginInput,
   verifiedEdgeAddress, createAuthRiskGuard } from '../src/auth-xdr.mjs';
@@ -106,12 +107,51 @@ test('large, unexpected and malformed body blocked without counting passwords',a
 });
 
 test('bad credentials have constant generic error, no provider message',async()=>{
-  const {invoke,calls}=harness({signIn:()=>({data:{},error:{message:'user account x does not exist'}})});
+  const results=[];
+  const {invoke,calls}=harness({
+    signIn:()=>({data:{session:null},error:new AuthApiError('Fixture provider detail',400,'invalid_credentials')}),
+    record:(_context,success)=>results.push(success),
+  });
   const res=await invoke();
   assert.equal(res.code,401);
   assert.deepEqual(res.jsonBody,{error:'LOGIN_FAILED'});
   assert.equal(calls.record,1);
-  assert.ok(!JSON.stringify(res).includes('account x'));
+  assert.deepEqual(results,[false]);
+  assert.equal(res.headers['set-cookie'],undefined);
+});
+
+test('account-state denials stay generic without counting as failed credentials',async()=>{
+  for(const code of ['email_not_confirmed','user_banned']) {
+    const {invoke,calls}=harness({
+      signIn:()=>({data:{session:null},error:new AuthApiError('Fixture provider detail',400,code)}),
+    });
+    const res=await invoke();
+    assert.equal(res.code,401);
+    assert.deepEqual(res.jsonBody,{error:'LOGIN_FAILED'});
+    assert.equal(res.headers['set-cookie'],undefined);
+    assert.equal(calls.claim,1);
+    assert.equal(calls.record,0);
+  }
+});
+
+test('provider errors and incomplete sessions do not fabricate XDR failures',async()=>{
+  const returned=[
+    {data:{session:null},error:new AuthRetryableFetchError('Fixture transport failure',0)},
+    {data:{session:null},error:new AuthRetryableFetchError('Fixture provider outage',503)},
+    {data:{session:null},error:new AuthApiError('Fixture rate limit',429,'over_request_rate_limit')},
+    {data:{session:null},error:null},
+    {data:{session:{...liveSession,refresh_token:null}},error:null},
+    {data:{session:{...liveSession,access_token:42}},error:null},
+  ];
+  for(const result of returned) {
+    const {invoke,calls}=harness({signIn:()=>result});
+    const res=await invoke();
+    assert.equal(res.code,503);
+    assert.deepEqual(res.jsonBody,{error:'AUTH_BACKEND_UNAVAILABLE'});
+    assert.equal(res.headers['set-cookie'],undefined);
+    assert.equal(calls.claim,1);
+    assert.equal(calls.record,0);
+  }
 });
 
 test('no SQL rate guard means fail-closed without falling through to provider',async()=>{

@@ -1,17 +1,27 @@
 {
   "schema": "claire.commit-files.v1",
   "files": [
-    "docs/CURRENT_LIMITATIONS.md",
-    "docs/README.md",
-    "docs/RECURSIVE_REVIEW_2026-12-01_FOLLOWUP.json",
-    "docs/REVIEW_2026-12-02.json",
-    "on-client/README.md",
+    "README.md",
+    "api/auth.js",
+    "on-client/public/app.js",
+    "on-client/public/dashboard.css",
+    "on-client/public/dashboard.html",
     "on-client/public/dashboard.mjs",
-    "on-client/student/HOST_OBSERVATION.md",
+    "on-client/src/actions/store.mjs",
     "on-client/student/extension.mjs",
-    "on-client/test/dashboard-resilience.test.mjs",
+    "on-client/test/action-receipt-ownership.test.mjs",
+    "on-client/test/dashboard-lifecycle.test.mjs",
     "on-client/test/student-host-view.test.mjs",
-    "package/commit-files.json"
+    "on-client/tools/dashboard-browser-smoke.mjs",
+    "package/commit-files.json",
+    "public/index.html",
+    "public/operations.mjs",
+    "scripts/operations-chart-browser-smoke.mjs",
+    "test/auth-xdr-stage12.test.mjs",
+    "test/operations-chart-focus-ui.test.mjs",
+    "test/operations-chart-ui.test.mjs",
+    "test/operations-lifetime.test.mjs",
+    "test/operations-ui-race.test.mjs"
   ],
-  "releaseNote": "Preserve host download feedback and partial-render focus ownership; align independent source freshness, legacy empty-DNS display and Windows log evidence; revalidate canonical source exports; document limits and record fresh seven-reviewer follow-up rounds without inheriting prior approvals. Enforce the 12-second dashboard student-module deadline on initial loads and explicit retries."
+  "releaseNote": "Improve keyboard request focus, compact SDP and XDR records, resource chart labels and ledger filtering. Distinguish authentication outages from credential rejections and preserve receipt observation ordering across read failures."
 }

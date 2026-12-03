@@ -78,10 +78,21 @@ export function createActionStore({databasePath}={}){
     transition({requestId,status,code,at,result=null,allowStates,expectedVersion}){
       return transaction(db=>{
         const row=select(db,requestId);if(!row||allowStates&&!allowStates.includes(row.status))return row;
-        if(expectedVersion!==undefined&&row.version!==expectedVersion
-          ||result?.observedAt&&row.result?.observedAt&&Date.parse(result.observedAt)<Date.parse(row.result.observedAt))return {...row,superseded:true};
-        if(result?.observedAt&&row.result?.observedAt&&Date.parse(result.observedAt)===Date.parse(row.result.observedAt)
-          &&(status!==row.status||result.effectApplied!==row.result.effectApplied))return {...row,superseded:true};
+        if(expectedVersion!==undefined&&row.version!==expectedVersion)return {...row,superseded:true};
+        if(result?.observedAt){
+          // An unavailable read can clear the current observation. It cannot
+          // erase the last source observation from the time ordering.
+          const previous=row.result?row:db.prepare(`SELECT status,result_json FROM alekov_action_audit
+            WHERE request_id=? AND result_json IS NOT NULL ORDER BY version DESC LIMIT 1`).get(requestId);
+          if(previous){
+            const lastObservation=row.result??JSON.parse(previous.result_json);
+            const observedAt=Date.parse(result.observedAt),lastObservedAt=Date.parse(lastObservation.observedAt);
+            const sameTime=observedAt===lastObservedAt;
+            if(observedAt<lastObservedAt||sameTime
+              &&(status!==previous.status||result.effectApplied!==lastObservation.effectApplied))return {...row,superseded:true};
+            if(sameTime&&row.result)return row;
+          }
+        }
         const version=row.version+1;
         const changed=db.prepare('UPDATE alekov_action_state SET status=?,version=?,result_json=?,updated_at_ms=? WHERE request_id=? AND version=?').run(status,version,result?JSON.stringify(result):null,at,requestId,row.version);
         if(changed.changes!==1)throw error('ACTION_STORE_FAILED');

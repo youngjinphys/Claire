@@ -15,7 +15,7 @@
 <body>
   <a class="skip" href="#main">본문으로 이동</a>
   <header class="topbar">
-    <a class="brand" href="#overview" aria-label="BYTE BACK 작전실 홈">
+    <a class="brand" href="#overview">
       <span class="brand-title">BYTE BACK <span class="brand-subtitle">학생 방어 기록</span></span>
     </a>
     <nav class="mainnav" aria-label="주 메뉴">
@@ -1816,9 +1816,11 @@
             ? '로그인 시도가 너무 많습니다. 잠시 후 다시 시도하세요.'
             : response.status === 503 && data?.error === 'AUTH_RISK_GUARD_UNAVAILABLE'
               ? '로그인 보안 확인이 불가능하여 접근을 일시 중단했습니다.'
-              : data?.error === 'LOGIN_FAILED'
-                ? '로그인 정보가 일치하지 않습니다.'
-                : data?.error || '로그인에 실패했습니다.', undefined, true);
+              : response.status === 503
+                ? '로그인 서비스를 일시적으로 이용할 수 없습니다. 잠시 후 다시 시도하세요.'
+                : data?.error === 'LOGIN_FAILED'
+                  ? '로그인 정보가 일치하지 않습니다.'
+                  : data?.error || '로그인에 실패했습니다.', undefined, true);
           return;
         }
         heldDraftLockNotice = '';

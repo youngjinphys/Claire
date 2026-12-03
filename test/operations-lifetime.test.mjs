@@ -36,12 +36,20 @@ function bodyProbe(t,{status=200,type='application/json',headers={},cancel=()=>{
 }
 
 test('operations deadlines bound an ignored fetch signal, retain independent records, and discard the late response', {timeout:3000},async t=>{
+  let now=0;
+  t.mock.method(performance,'now',()=>now);
+  t.mock.timers.enable({apis:['setTimeout']});
   const late=deferred(),calls=[];let requestSignal;
-  const result=await serve((url,options)=>{
+  const pending=serve((url,options)=>{
     calls.push({url:String(url),method:options.method,headers:options.headers});
     if(new URL(url).pathname==='/aleph.json'){requestSignal=options.signal;return late.promise;}
     return healthy(url,options);
   });
+  await turn(); // Let independent responses finish before expiring the stalled probe.
+  assert.equal(requestSignal.aborted,false);
+  now=100;
+  t.mock.timers.tick(100);
+  const result=await pending;
   assert.equal(result.status,200);assert.equal(requestSignal.aborted,true);
   assert.equal(record(result,'deployment_manifest').outcome,'inconclusive');assert.equal(record(result,'deployment_manifest').httpStatus,null);
   assert.equal(record(result,'static_redaction').outcome,'verified');assert.equal(record(result,'anonymous_notes').outcome,'verified');

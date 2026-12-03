@@ -221,6 +221,7 @@ async function main() {
     assert.equal(narrow.viewport, 320);
     assert.equal(narrow.cards, 4);
     assert.ok(narrow.width <= narrow.viewport + 4, '320px overflow: ' + JSON.stringify(narrow));
+    await evaluate("document.getElementById('event-filter').value='all';document.getElementById('event-filter').dispatchEvent(new Event('change'))");
     for (const width of [320, 390, 768, 1280, 1440]) {
       await cmd('Emulation.setDeviceMetricsOverride', { width, height:900, deviceScaleFactor:1, mobile:false });
       await sleep(200);
@@ -240,6 +241,18 @@ async function main() {
         assert.ok(layout.readings.every(row => row.sameRow && row.left >= 0 && row.right <= width),
           width + 'px metric names and values should share a visible row');
       }
+      const records = await evaluate(`(() => {
+        const region = document.querySelector('.event-table');
+        const summary = region.querySelector('tbody td:nth-child(4)');
+        const label = summary.firstElementChild;
+        return { width: region.clientWidth, overflow: region.scrollWidth > region.clientWidth,
+          label: label.textContent, visible: getComputedStyle(label).display !== 'none',
+          summary: summary.lastElementChild.textContent };
+      })()`);
+      assert.equal(records.overflow, false, `${width}px SDP records should fit the region`);
+      assert.equal(records.label, '요약');
+      assert.equal(records.visible, records.width < 640, `${width}px show field labels only in compact records`);
+      assert.ok(records.summary.length > 0);
       const axis = await evaluate(`(() => {
         const plot = document.getElementById('resource-chart');
         const label = plot.querySelector('text');
@@ -460,8 +473,60 @@ async function main() {
     await evaluate("window.fetch=window.__qaFetch;delete window.__qaFetch;document.getElementById('refresh').click()");
     await observed("!document.getElementById('refresh').hasAttribute('aria-disabled') && document.getElementById('error-message').hidden", 'manual connection retry clears common failure');
     assert.ok(await evaluate("['identity-demo','devices-demo','sessions-demo'].every(id => !document.getElementById(id).hidden)"));
+    // A native disabled button loses browser focus. Hold each request long enough
+    // to observe actual frames during keyboard activation, cancellation and completion.
+    await cmd('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+    const enter = async () => {
+      await cmd('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', text: '\r' });
+      await cmd('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter' });
+    };
+    const focusedDuringFrames = selector => evaluate(`new Promise(resolve => {
+      let remaining = 6, retained = true;
+      function frame() {
+        retained &&= document.activeElement === document.querySelector(${JSON.stringify(selector)});
+        if (--remaining) requestAnimationFrame(frame);
+        else resolve(retained);
+      }
+      requestAnimationFrame(frame);
+    })`);
+    for (const [path, initiator, cancel, tab] of [
+      ['/api/ai/explain', '#records-list .event-actions button', '#ai-explanation-cancel', 'tab-records'],
+      ['/api/ai/check', '#ai-check', '#ai-check-cancel', 'tab-protection'],
+      ['/api/vulnerabilities', '#vulnerabilities-load', '#vulnerabilities-cancel', 'tab-protection'],
+    ]) {
+      await evaluate(`(() => {
+        document.getElementById(${JSON.stringify(tab)}).click();
+        const fetchOriginal = window.fetch;
+        window.__qaRequestCount = 0;
+        window.__qaFinishRequests = [];
+        window.__qaRestoreFetch = () => { window.fetch = fetchOriginal; };
+        window.fetch = (path, options) => path === ${JSON.stringify(path)} ? new Promise(resolve => {
+          window.__qaRequestCount += 1;
+          window.__qaFinishRequests.push(() => resolve(new Response(JSON.stringify({
+            ok: false, error: { code: 'ON_AI_UNAVAILABLE' },
+            meta: { mode: 'disconnected', checkedAt: new Date().toISOString() },
+          }), { status: 503, headers: { 'content-type': 'application/json' } })));
+        }) : fetchOriginal(path, options);
+        document.querySelector(${JSON.stringify(initiator)}).focus();
+      })()`);
+      await enter();
+      await observed(`window.__qaRequestCount === 1 && !document.querySelector(${JSON.stringify(cancel)}).disabled`, path + ' pending');
+      assert.ok(await focusedDuringFrames(initiator), path + ' initiating keyboard focus survives pending state');
+      await enter();
+      assert.equal(await evaluate('window.__qaRequestCount'), 1, path + ' repeated Enter sends no duplicate request');
+      await evaluate(`document.querySelector(${JSON.stringify(cancel)}).focus()`);
+      await enter();
+      assert.ok(await focusedDuringFrames(initiator), path + ' cancellation restores focus to the initiating button');
+      assert.equal(await evaluate(`document.querySelector(${JSON.stringify(cancel)}).disabled`), true);
+      await enter();
+      await observed('window.__qaRequestCount === 2', path + ' can start again after cancellation');
+      await evaluate("document.getElementById('refresh').focus(); window.__qaFinishRequests.forEach(finish => finish())");
+      await observed(`document.querySelector(${JSON.stringify(cancel)}).disabled`, path + ' completion');
+      assert.ok(await focusedDuringFrames('#refresh'), path + ' completion preserves a later focus choice');
+      await evaluate('window.__qaRestoreFetch()');
+    }
     assert.deepEqual(errors, [], 'no browser JS exceptions');
-    console.log('PASS browser: independent SDP reads, pending filter state, keyboard focus/disclosure preservation, local JSON saved, download failure recovery, 1440/390/320 layouts, responsive tab orientation and arrow keys, single-flight access, focus-preserving verdict, grouped failures and manual retry, original-page navigation, zero JS exceptions.');
+    console.log('PASS browser: independent SDP reads, pending filter state, keyboard focus/disclosure preservation, local JSON saved, download failure recovery, 1440/390/320 layouts, responsive tab orientation and arrow keys, single-flight access, focus-preserving verdict, grouped failures and manual retry, request/cancel keyboard focus, original-page navigation, zero JS exceptions.');
     console.log('Screenshots (synthetic SDP only; OS figures are from the CI runner): ' + captures);
   } finally {
     if (socket?.readyState === WebSocket.OPEN) socket.close();

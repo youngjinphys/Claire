@@ -344,30 +344,41 @@ function advanceHistoryClock(now) {
   lastHistoryNow = now;
 }
 
+let chartWidth = 0;
+
 function renderChart() {
   const plot = $('resource-chart');
   if (!plot) return;
   const width = plot.clientWidth || 920;
   const height = 224;
-  // Match SVG coordinates to CSS pixels so labels keep their size on mobile.
-  plot.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
-  const left = 40, top = 16, right = width - 12, bottom = height - 16;
+  const left = 40, top = 10, right = width - 12, bottom = height - 28;
+  const y = value => bottom - value / 100 * (bottom - top);
+  if (width !== chartWidth) {
+    // Match SVG coordinates to CSS pixels and keep the labels tied to the plot.
+    plot.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
+    const axis = [];
+    const labelStyle = { fill: '#a5b4c9', 'font-size': 12 };
+    for (const percent of [0, 25, 50, 75, 100]) {
+      const row = y(percent);
+      axis.push(svg('line', { x1: left, y1: row, x2: right, y2: row, stroke: 'rgba(164,195,223,.16)', 'stroke-dasharray': percent ? '3 6' : 'none' }));
+      axis.push(svg('text', { ...labelStyle, x: left - 8, y: row + 4, 'text-anchor': 'end' }, percent + '%'));
+    }
+    for (const [position, anchor, label] of [[left, 'start', '10분 전'], [(left + right) / 2, 'middle', '5분 전'], [right, 'end', '현재']]) {
+      axis.push(svg('text', { ...labelStyle, x: position, y: bottom + 20, 'text-anchor': anchor }, label));
+    }
+    $('resource-chart-axes').replaceChildren(...axis);
+    chartWidth = width;
+  }
   const now = Date.now();
   advanceHistoryClock(now);
   history = trimHistory(history, now);
   const elements = [];
-  for (const percent of [0, 25, 50, 75, 100]) {
-    const y = bottom - percent / 100 * (bottom - top);
-    elements.push(svg('line', { x1: left, y1: y, x2: right, y2: y, stroke: 'rgba(164,195,223,.16)', 'stroke-dasharray': percent ? '3 6' : 'none' }));
-    elements.push(svg('text', { x: left - 8, y: y + 4, fill: '#a5b4c9', 'font-size': 12, 'text-anchor': 'end' }, percent + '%'));
-  }
   const chartSeries = [
     { key: 'cpu', color: '#85efd7' },
     { key: 'memory', color: '#7faaff', dash: '7 5' },
   ];
   const t0 = now - HISTORY_WINDOW_MS;
   const x = time => left + Math.max(0, Math.min(1, (time - t0) / HISTORY_WINDOW_MS)) * (right - left);
-  const y = value => bottom - value / 100 * (bottom - top);
   for (const item of chartSeries) {
     const segments = seriesSegments(history, item.key);
     for (let sIdx = 0; sIdx < segments.length; sIdx += 1) {
@@ -390,12 +401,13 @@ function renderChart() {
       }
     }
   }
-  plot.replaceChildren(...elements);
+  const series = $('resource-chart-series');
+  if (elements.length || series.children.length) series.replaceChildren(...elements);
   renderMeasurementRecords();
   const activeTrend = trendSummary(history);
   const trend = activeTrend || completedTrendSummary(history);
   const historical = !activeTrend && Boolean(trend);
-  $('chart-empty').hidden = ['cpu', 'memory'].some(key => seriesSegments(history, key).length > 0);
+  $('chart-empty').hidden = elements.length > 0;
   const verified = pairedSamples(history);
   set('sample-count', verified.length + '개');
   set('last-sample', verified.length ? dateText(new Date(verified.at(-1).time).toISOString()) : '없음');
@@ -519,12 +531,17 @@ function redrawEvents() {
       : eventReadLabel(data));
   }
   const body = $('events-body');
+  const emptyRow = message => {
+    const tr = document.createElement('tr'), td = document.createElement('td');
+    tr.setAttribute('role', 'row');
+    td.setAttribute('role', 'cell');
+    td.colSpan = 5;
+    td.textContent = message;
+    tr.append(td); body.append(tr);
+  };
   body.replaceChildren();
   if (data.status !== 'ok') {
-    const tr = document.createElement('tr'), td = document.createElement('td');
-    td.colSpan = 5;
-    td.textContent = '확인 불가 — ' + reasonText(data.reason || 'EVENT_LOOKUP_FAILED');
-    tr.append(td); body.append(tr);
+    emptyRow('확인 불가 — ' + reasonText(data.reason || 'EVENT_LOOKUP_FAILED'));
     set('events-note', '기록을 읽지 못했습니다. 빈 기록이나 안전 상태로 간주하지 않습니다.' + (data.checkedAt ? ' · 조회 ' + dateText(data.checkedAt) : ''));
     return;
   }
@@ -532,20 +549,27 @@ function redrawEvents() {
   const items = data.events.filter(row => selected === 'all' || row.kind === selected);
   if (!securityPending.events) showEventReadSummary(data);
   if (!items.length) {
-    const tr = document.createElement('tr'), td = document.createElement('td');
-    td.colSpan = 5; td.textContent = '표시할 기록이 없습니다. 전체 환경에 사건이 없다는 뜻은 아닙니다.';
-    tr.append(td); body.append(tr); return;
+    emptyRow('표시할 기록이 없습니다. 전체 환경에 사건이 없다는 뜻은 아닙니다.');
+    return;
   }
+  const labels = ['발생 시각', '종류', '사건 ID', '요약', '업무 앱'];
   for (const row of items) {
     const tr = document.createElement('tr');
+    tr.setAttribute('role', 'row');
     const eventTime = document.createElement('time'); eventTime.dateTime = row.at; eventTime.textContent = dateText(row.at);
     const cells = [eventTime, row.kind === 'xdr' ? 'XDR' : '접속', row.id, row.summary || '요약 없음', row.appId || '확인 불가'];
     for (let i = 0; i < cells.length; i++) {
       const td = document.createElement('td');
+      td.setAttribute('role', 'cell');
+      const label = document.createElement('span');
+      label.className = 'event-column-label'; label.setAttribute('aria-hidden', 'true'); label.textContent = labels[i];
+      td.append(label);
       if (i === 0) td.append(cells[i]);
       else if (i === 1) {
         const tag = document.createElement('span'); tag.className = 'event-tag' + (row.kind === 'xdr' ? ' xdr' : ''); tag.textContent = cells[i]; td.append(tag);
-      } else td.textContent = cells[i];
+      } else {
+        const value = document.createElement('span'); value.textContent = cells[i]; td.append(value);
+      }
       tr.append(td);
     }
     body.append(tr);

@@ -130,7 +130,7 @@ test('student cards retain four statuses, keyboard-native reload button, and no 
     const button = root.find(el=>el.tagName==='BUTTON');
     const input = root.find(el=>el.tagName==='INPUT');
     assert.equal(button.type,'button');
-    assert.ok(button.getAttribute('aria-label').includes('다시 조회'));
+    assert.equal(button.textContent, '다시 조회 · 보고서 선택');
     assert.equal(input.type,'file');
     await button.click();
     assert.equal(input.clickCount,1);
@@ -289,7 +289,7 @@ test('Claire export is user-initiated; before selecting a report the button is d
     input.files = [{ size:Buffer.byteLength(selected), text:async()=>selected }];
     await input.dispatch('change');
     assert.equal(button.disabled, false);
-    assert.match(button.getAttribute('aria-label'), /식별자 없는/);
+    assert.equal(button.textContent, '주소·식별자 제외 집계 JSON 저장');
   });
 });
 

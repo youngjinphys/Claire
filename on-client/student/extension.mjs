@@ -744,10 +744,8 @@ export function hostPanel(state, mode) {
   actionBar.style.alignItems = 'center';
   const retry = hostNode('button', '다시 조회 · 보고서 선택', 'btn');
   retry.type = 'button';
-  retry.setAttribute('aria-label', '다시 조회, 로컬 관측 보고서 선택');
   const exportButton = hostNode('button', '주소·식별자 제외 집계 JSON 저장', 'btn');
   exportButton.type = 'button';
-  exportButton.setAttribute('aria-label', '주소·식별자 없는 로컬 관측 요약을 JSON으로 저장');
   exportButton.disabled = !state.latest || state.pending === true;
   const fixedControls = new Map([['retry', retry], ['export', exportButton]]);
   const fileInput = document.createElement('input');

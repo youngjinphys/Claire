@@ -11,7 +11,7 @@ class Element extends EventTarget {
     this.nodeType=1; const classes=new Set();
     this.classList={add:value=>classes.add(value),remove:value=>classes.delete(value),contains:value=>classes.has(value)};
   }
-  append(...items){for(const item of items){item.parentElement=this;this.children.push(item);}}
+  append(...items){for(const item of items){if(typeof item==='string'){this.textContent+=item;continue;}item.parentElement=this;this.children.push(item);}}
   replaceChildren(...items){
     if(this.children.some(item=>item.contains(this.ownerDocument.activeElement)))
       this.ownerDocument.activeElement=this.ownerDocument.body;
